@@ -1,0 +1,4 @@
+(rocq.theory
+ (name Patcher)
+ (theories Stdlib Flocq MenhirLib compcert Source)
+ (generate_project_file))
