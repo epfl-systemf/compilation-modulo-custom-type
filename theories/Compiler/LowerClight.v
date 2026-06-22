@@ -1,0 +1,250 @@
+From Stdlib Require Import String ZArith List.
+Import ListNotations.
+
+From Source Require Import Calculus.
+From compcert Require Import Integers AST Ctypes Cop Clight.
+From compcert Require Import Errors.
+
+Definition _malloc: ident := 12%positive.
+
+Definition tint: type := type_int32s.
+Definition tvoidptr: type := Tpointer Tvoid noattr.
+Definition tulong: type := Tlong Unsigned noattr.
+Definition tvalp: type := Tpointer Tvoid noattr.
+Definition ty_fn_n (n: nat): type := Tfunction (List.repeat tvalp n) tvalp cc_default.
+
+Definition ty_malloc: type := Tfunction [tulong] tvoidptr cc_default.
+
+Definition c_int (z: Z): expr := Econst_int (Int.repr z) tint.
+
+Fixpoint index_in (cs: list (cname * list typename)) (c: cname): option nat :=
+  match cs with
+  | [] => None
+  | (c', _) :: rest =>
+      if String.eqb c c' then Some 0
+      else match index_in rest c with Some n => Some (S n) | None => None end
+  end.
+
+Fixpoint fresh_tag_aux
+  (reg: type_registry) (t: typename) (c: cname) (acc: nat): option nat :=
+  match reg with
+  | [] => None
+  | (t', cs) :: rest =>
+      if String.eqb t t' then
+        match index_in cs c with Some n => Some (acc + n) | None => None end
+      else fresh_tag_aux rest t c (acc + List.length cs)
+  end.
+
+Definition tag (reg: type_registry) (t: typename) (c: cname): nat :=
+  match fresh_tag_aux reg t c 0 with Some n => n | None => 0 end.
+
+Record generator := mkgenerator {
+                        gen_next: positive;
+                        gen_trail: list (ident * type)
+                      }.
+
+Inductive result (A: Type) (s: generator): Type :=
+| Err: errmsg -> result A s
+| Res: A -> forall s', Coqlib.Ple (gen_next s) (gen_next s') -> result A s.
+
+Arguments Err {A s}.
+Arguments Res {A s}.
+
+Definition mon (A: Type) := forall s, result A s.
+
+Definition ret {A} (x: A): mon A := fun s => Res x s (Coqlib.Ple_refl (gen_next s)).
+
+Definition bind {A B} (m: mon A) (f: A -> mon B): mon B :=
+  fun s => match m s with
+        | Err e => Err e
+        | Res a s' i =>
+            match f a s' with
+            | Err e => Err e
+            | Res b s'' i' => Res b s'' (Coqlib.Ple_trans _ _ _ i i')
+            end
+        end.
+
+Definition fail {A} (e: errmsg): mon A := fun s => Err e.
+
+Definition gensym (ty: type): mon ident :=
+  fun s => Res (gen_next s)
+          (mkgenerator (Pos.succ (gen_next s)) ((gen_next s, ty) :: gen_trail s))
+          (Coqlib.Ple_succ (gen_next s)).
+
+Definition new_ident: mon ident :=
+  fun s => Res (gen_next s)
+          (mkgenerator (Pos.succ (gen_next s)) (gen_trail s))
+          (Coqlib.Ple_succ (gen_next s)).
+
+Notation "x <- c1 ;; c2" :=
+  (bind c1 (fun x => c2))
+    (at level 61, c1 at next level, right associativity).
+
+Notation "' pat <- c1 ;; c2" :=
+  (bind c1 (fun x => match x with pat => c2 end))
+    (at level 61, pat pattern, c1 at next level, right associativity).
+
+Definition venv := list (var * ident).
+
+Fixpoint lookup_venv (rho: venv) (x: var): option ident :=
+  match rho with
+  | [] => None
+  | (y, i) :: r => if String.eqb x y then Some i else lookup_venv r x
+  end.
+
+Fixpoint find_lbr
+  (brs: list (cname * list (var * ident) * (statement * expr))) (c: cname)
+  : option (list (var * ident) * (statement * expr)) :=
+  match brs with
+  | [] => None
+  | (c', binds, se) :: r =>
+      if String.eqb c c' then Some (binds, se) else find_lbr r c
+  end.
+
+Fixpoint bind_params_aux (xs: list (var * option typename)) {struct xs}
+  : mon (list (ident * type) * venv) :=
+  match xs with
+  | [] => ret ([], [])
+  | (x, _) :: rest =>
+      xi <- new_ident ;;
+      '(params, rho) <- bind_params_aux rest ;;
+      ret ((xi, tvalp) :: params, (x, xi) :: rho)
+  end.
+
+Definition bind_params (xs: list (var * option typename)): mon (list (ident * type) * venv) :=
+  bind_params_aux xs.
+
+Fixpoint bind_temps (bs: list var) {struct bs}: mon (list (var * ident)) :=
+  match bs with
+  | [] => ret []
+  | x :: r => i <- gensym tvalp ;; rest <- bind_temps r ;; ret ((x, i) :: rest)
+  end.
+
+Section Lowering.
+
+  Variable reg: type_registry.
+  Variable fenv: var -> option ident.
+  Variable first_temp: positive.
+
+  Definition constr_impl := list expr -> mon (statement * expr).
+  Definition elim_impl := expr ->
+                          list (cname * list (var * ident) * (statement * expr)) ->
+                          (statement * expr) ->
+                          mon (statement * expr).
+  Variable user_constr_impl: typename -> cname -> constr_impl.
+  Variable user_elim_impl: typename -> elim_impl.
+
+  Fixpoint lower_args (lower_exp: venv -> exp -> mon (statement * expr))
+    (rho: venv) (es: list exp) {struct es}
+    : mon (statement * list expr) :=
+    match es with
+    | [] => ret (Sskip, [])
+    | x :: rest =>
+        '(s1, ex)  <- lower_exp rho x ;;
+        '(s2, exs) <- lower_args lower_exp rho rest ;;
+        ret (Ssequence s1 s2, ex :: exs)
+    end.
+
+  Fixpoint lower_targs (lower_exp: venv -> exp -> mon (statement * expr))
+    (rho: venv) (es: list (typename * exp)) {struct es}
+    : mon (statement * list expr) :=
+    match es with
+    | [] => ret (Sskip, [])
+    | (_, x) :: rest =>
+        '(s1, ex)  <- lower_exp rho x ;;
+        '(s2, exs) <- lower_targs lower_exp rho rest ;;
+        ret (Ssequence s1 s2, ex :: exs)
+    end.
+
+  Fixpoint lower_brs (lower_exp: venv -> exp -> mon (statement * expr))
+    (rho: venv) (brs: list branch) {struct brs}
+    : mon (list (cname * list (var * ident) * (statement * expr))) :=
+    match brs with
+    | [] => ret []
+    | (c, bs, body) :: rest =>
+        binds <- bind_temps bs ;;
+        '(sb, eb) <- lower_exp (binds ++ rho) body ;;
+        others <- lower_brs lower_exp rho rest ;;
+        ret ((c, binds, (sb, eb)) :: others)
+    end.
+
+  Fixpoint lower_exp (rho: venv) (e: exp) {struct e}: mon (statement * expr) :=
+    match e with
+    | Var x =>
+        match lookup_venv rho x with
+        | Some i => ret (Sskip, Etempvar i tvalp)
+        | None => fail (msg "lower_exp: unbound variable")
+        end
+
+    | Let x e1 e2 =>
+        '(s1, ex1) <- lower_exp rho e1 ;;
+        i <- gensym tvalp ;;
+        '(s2, ex2) <- lower_exp ((x, i) :: rho) e2 ;;
+        ret (Ssequence s1 (Ssequence (Sset i ex1) s2), ex2)
+
+    | Call f args =>
+        match fenv f with
+        | Some fid =>
+            '(sa, exs)  <- lower_args lower_exp rho args ;;
+            r <- gensym tvalp ;;
+            ret (Ssequence sa (Scall (Some r) (Evar fid (ty_fn_n (List.length exs))) exs),
+                Etempvar r tvalp)
+        | None => fail (msg "lower_exp: unbound function in Call")
+        end
+
+    | Constr t c targs =>
+        '(sa, exs)  <- lower_targs lower_exp rho targs ;;
+        '(sk, cell) <- user_constr_impl t c exs;;
+        ret (Ssequence sa sk, cell)
+
+    | Elim t scrut branches default =>
+        '(ss, scrut_e) <- lower_exp rho scrut ;;
+        '(sd, def_e)   <- lower_exp rho default ;;
+        lowered_brs <- lower_brs lower_exp rho branches ;;
+        '(sbody, res_e) <- user_elim_impl t scrut_e lowered_brs (sd, def_e) ;;
+        ret (Ssequence ss sbody, res_e)
+
+    | Thunk f args => fail (msg "lower_exp: Thunk not handled")
+
+    | Apply ek args => fail (msg "lower_exp: Apply not handled")
+    end.
+
+  Definition run {A} (m: mon A): res (A * generator) :=
+    match m (mkgenerator first_temp []) with
+    | Res a s' _ => OK (a, s')
+    | Err e => Error e
+    end.
+
+  Definition lower_fundef (fd: Calculus.fundef): res (ident * function) :=
+    let '(f, xs, body, _tlab) := fd in
+    match fenv f with
+    | Some fid =>
+        match run ('(params, rho) <- bind_params xs ;;
+                   '(s, e) <- lower_exp rho body ;;
+                   ret (params, s, e)) with
+        | OK (params, s, e, final) =>
+            OK (fid,
+                mkfunction tvalp cc_default params []
+                  (rev (gen_trail final))
+                  (Ssequence s (Sreturn (Some e))))
+        | Error m => Error m
+        end
+    | None => Error (msg "lower_fundef: unbound function name")
+    end.
+
+  Fixpoint lower_fundefs (Phi: fundefs)
+    : res (list (ident * globdef fundef type)) :=
+    match Phi with
+    | [] => OK []
+    | fd :: rest =>
+        match lower_fundef fd with
+        | OK (fid, f) =>
+            match lower_fundefs rest with
+            | OK gs => OK ((fid, Gfun (Ctypes.Internal f)) :: gs)
+            | Error m => Error m
+            end
+        | Error m => Error m
+        end
+    end.
+
+End Lowering.
