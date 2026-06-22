@@ -43,6 +43,9 @@ Record generator := mkgenerator {
                         gen_trail: list (ident * type)
                       }.
 
+Lemma gen_next_mk: forall p tr, gen_next (mkgenerator p tr) = p.
+Proof. reflexivity. Qed.
+
 Inductive result (A: Type) (s: generator): Type :=
 | Err: errmsg -> result A s
 | Res: A -> forall s', Coqlib.Ple (gen_next s) (gen_next s') -> result A s.

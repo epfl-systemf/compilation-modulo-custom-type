@@ -15,7 +15,6 @@ Hint Constructors exec_stmt: lower_clight.
 Hint Constructors eval_expr eval_lvalue: lower_clight.
 Hint Resolve Ple_refl: lower_clight.
 
-
 Definition mem_incr (m m': mem): Prop :=
   forall chunk b ofs v,
     Mem.load chunk m b ofs = Some v ->
@@ -140,6 +139,71 @@ Proof.
   rewrite <- Hc; apply in_map; assumption.
 Qed.
 
+Definition res_get {A} {g: generator} (r: result A g): option (A * generator) :=
+  match r with Res a g' _ => Some (a, g') | Err _ => None end.
+
+Definition mon_ok {A} {g: generator} (r: result A g) (a: A) (g': generator): Prop :=
+  exists i, r = Res a g' i.
+
+Lemma mon_ok_incr: forall {A} {g} (r: result A g) a g',
+  mon_ok r a g' -> Ple (gen_next g) (gen_next g').
+Proof.
+  now intros * [? _].
+Qed.
+
+Lemma bind_inv:
+  forall {A B} (mm: mon A) (ff: A -> mon B) gg r gg',
+    mon_ok (bind mm ff gg) r gg' ->
+    exists a g1, mon_ok (mm gg) a g1 /\ mon_ok (ff a g1) r gg'.
+Proof.
+  intros * [? H]. unfold bind in H.
+  destruct (mm _); try discriminate.
+  destruct (ff _ _) eqn:?; try discriminate.
+  inv H. eexists; eexists; unfold mon_ok; split; eauto.
+Qed.
+
+Lemma gensym_inv: forall ty g a g',
+  mon_ok (gensym ty g) a g' ->
+  a = gen_next g /\
+  g' = mkgenerator (Pos.succ (gen_next g)) ((gen_next g, ty) :: gen_trail g).
+Proof.
+  intros * [? H]. unfold gensym in H. inv H. auto.
+Qed.
+
+Lemma ret_inv: forall {A} (x: A) g a g',
+  mon_ok (ret x g) a g' -> a = x /\ g' = g.
+Proof.
+  intros * [? H]. unfold ret in H. inv H. auto.
+Qed.
+
+Lemma new_ident_inv: forall g a g',
+  mon_ok (new_ident g) a g' ->
+  a = gen_next g /\ g' = mkgenerator (Pos.succ (gen_next g)) (gen_trail g).
+Proof.
+  intros * [? H]. unfold new_ident in H. inv H. auto.
+Qed.
+
+Ltac mokret H :=
+  let iz := fresh "iz" in destruct H as [iz H];
+  apply (f_equal res_get) in H; cbn in H; injection H; clear H; intros; subst.
+
+Ltac monadInv H :=
+  cbv beta iota in H;
+  match type of H with
+  | mon_ok (fail _ _) _ _ =>
+      let iz := fresh "iz" in destruct H as [iz H]; unfold fail in H; discriminate
+  | mon_ok (ret _ _) _ _ => mokret H
+  | mon_ok (gensym _ _) _ _ => mokret H
+  | mon_ok (bind _ _ _) _ _ =>
+      let v := fresh "v" in let gg := fresh "g" in let E := fresh "EQ" in
+      apply bind_inv in H; destruct H as [v [gg [E H]]];
+      try (match type of v with
+           | (_ * _)%type => let a := fresh "a" in let b := fresh "b" in destruct v as [a b]
+           end);
+      cbv beta iota in H
+  | _ => idtac
+  end.
+
 Section Correctness.
 
   Variable reg: S.type_registry.
@@ -170,70 +234,6 @@ Section Correctness.
   Definition venv_below (rho: venv) (n: positive): Prop :=
     forall x i, lookup_venv rho x = Some i -> Plt i n.
 
-  Definition res_get {A} {g: generator} (r: result A g): option (A * generator) :=
-    match r with Res a g' _ => Some (a, g') | Err _ => None end.
-
-  Definition mon_ok {A} {g: generator} (r: result A g) (a: A) (g': generator): Prop :=
-    exists i, r = Res a g' i.
-
-  Lemma mon_ok_incr: forall {A} {g} (r: result A g) a g',
-    mon_ok r a g' -> Ple (gen_next g) (gen_next g').
-  Proof.
-    now intros * [? _].
-  Qed.
-
-  Lemma bind_inv:
-    forall {A B} (mm: mon A) (ff: A -> mon B) gg r gg',
-      mon_ok (bind mm ff gg) r gg' ->
-      exists a g1, mon_ok (mm gg) a g1 /\ mon_ok (ff a g1) r gg'.
-  Proof.
-    intros * [? H]. unfold bind in H.
-    destruct (mm _); try discriminate.
-    destruct (ff _ _) eqn:?; try discriminate.
-    inv H. eexists; eexists; unfold mon_ok; split; eauto.
-  Qed.
-
-  Lemma gensym_inv: forall ty g a g',
-    mon_ok (gensym ty g) a g' ->
-    a = gen_next g /\
-    g' = mkgenerator (Pos.succ (gen_next g)) ((gen_next g, ty) :: gen_trail g).
-  Proof.
-    intros * [? H]. unfold gensym in H. inv H. auto.
-  Qed.
-
-  Lemma ret_inv: forall {A} (x: A) g a g',
-    mon_ok (ret x g) a g' -> a = x /\ g' = g.
-  Proof.
-    intros * [? H]. unfold ret in H. inv H. auto.
-  Qed.
-
-  Lemma new_ident_inv: forall g a g',
-    mon_ok (new_ident g) a g' ->
-    a = gen_next g /\ g' = mkgenerator (Pos.succ (gen_next g)) (gen_trail g).
-  Proof.
-    intros * [? H]. unfold new_ident in H. inv H. auto.
-  Qed.
-
-  Ltac mokret H :=
-    let iz := fresh "iz" in destruct H as [iz H];
-    apply (f_equal res_get) in H; cbn in H; injection H; clear H; intros; subst.
-
-  Ltac monadInv H :=
-    cbv beta iota in H;
-    match type of H with
-    | mon_ok (fail _ _) _ _ =>
-        let iz := fresh "iz" in destruct H as [iz H]; unfold fail in H; discriminate
-    | mon_ok (ret _ _) _ _ => mokret H
-    | mon_ok (gensym _ _) _ _ => mokret H
-    | mon_ok (bind _ _ _) _ _ =>
-        let v := fresh "v" in let gg := fresh "g" in let E := fresh "EQ" in
-        apply bind_inv in H; destruct H as [v [gg [E H]]];
-        try (match type of v with
-             | (_ * _)%type => let a := fresh "a" in let b := fresh "b" in destruct v as [a b]
-             end);
-        cbv beta iota in H
-    | _ => idtac
-    end.
 
   Hypothesis constrs_small:
     forall t c ats,
@@ -339,15 +339,18 @@ Section Correctness.
       mon_ok (uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
       forall le m vs xs,
+        (* Evaluating all arguments [exs] results in [xs] *)
         Forall2 (fun e x =>
                    typeof e = tvalp /\
                      forall le2 m2, le_incr (gen_next g) le le2 ->
                                mem_incr m m2 ->
                                eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (val_rel m tvalp) vs xs ->
+        (* And these [xs] are related to the source values [vs] *)
+        Forall2 (val_rel m tvalp) vs xs -> 
         forall argtypes,
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
+          (* Allocation allowed *)
           alloc_ok t c vs ->
         exists le' m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
@@ -356,15 +359,17 @@ Section Correctness.
             val_rel m' tvalp (S.VConstr t c vs) x /\
             Ple (gen_next g) (gen_next g') /\
             le_incr (gen_next g) le le' /\
-            (* (forall j: positive, Plt j (gen_next g) -> le' ! j = le ! j) /\ *)
             (exists ri: ident, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
 
+  (* These two are a bit more complicated *)
   Hypothesis uei_correct_hit:
     forall t scrut_e lbrs sd def_e g sbody res_e g',
       mon_ok (uei t scrut_e lbrs (sd, def_e) g) (sbody, res_e) g' ->
       forall le m c vs vk v binds_c sb_c eb_c nbody pre post,
+        (* The subject of pattern matching evalues to [vk] in the right relation *)
         eval_expr ge empty_env le m scrut_e vk ->
         val_rel m tvalp (S.VConstr t c vs) vk ->
+        (* Finding the branch corresponding to constructor [c] *)
         lbrs = pre ++ (c, binds_c, (sb_c, eb_c)) :: post ->
         Forall (fun lb => tag reg t (fst (fst lb)) <> tag reg t c) pre ->
         Datatypes.length binds_c = Datatypes.length vs ->
@@ -372,6 +377,9 @@ Section Correctness.
         NoDup (map snd binds_c) ->
         (forall i, In i (map snd binds_c) -> Plt i (gen_next g)) ->
         Ple nbody (gen_next g) ->
+        (* For any target values [ws] related to the source arguments [vs] of
+         the constructor, binding them and executing [sb_c] returns a value
+         [x] in the relation *)
         (forall le0 ws,
             Forall2 (val_rel m tvalp) vs ws ->
             Forall2 (fun b w => le0 ! (snd b) = Some w) binds_c ws ->
@@ -382,7 +390,6 @@ Section Correctness.
               eval_expr ge empty_env le' m' eb_c x /\
               val_rel m' tvalp v x /\
               le_incr nbody le0 le') ->
-              (* (forall j, Plt j nbody -> le' ! j = le0 ! j)) -> *)
         exists le' m' x,
           Clight2.exec_stmt ge empty_env le m sbody E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -396,10 +403,13 @@ Section Correctness.
     forall t scrut_e lbrs sd def_e g sbody res_e g',
       mon_ok (uei t scrut_e lbrs (sd, def_e) g) (sbody, res_e) g' ->
       forall le m c vs vk v nbody,
+        (* The subject of pattern matching evalues to [vk] in the right relation *)
         eval_expr ge empty_env le m scrut_e vk ->
         val_rel m tvalp (S.VConstr t c vs) vk ->
+        (* Can't find the branch corresponding to constructor [c] *)
         Forall (fun lb => tag reg t (fst (fst lb)) <> tag reg t c) lbrs ->
         Ple nbody (gen_next g) ->
+        (* Executing the default case succeeds, without binding anything *)
         (forall le0,
             le_incr (gen_next g) le le0 ->
             exists le' m' x,
@@ -501,13 +511,13 @@ Section Correctness.
     assert (g2_next: gen_next g2 = Pos.succ (gen_next g1)) by (unfold g2; reflexivity).
     assert (ENV2: env_rel ((x, gen_next g1) :: rho) (S.ECons x v1 sigma)
                             (PTree.set (gen_next g1) vx1 le1) m1).
-    { intros y w Hlook. cbn in Hlook.
+    { intros y w Hlook. simpl in Hlook.
       destruct (String.eqb y x) eqn:Eyx.
       - inversion Hlook; subst w.
-        exists (gen_next g1), vx1. cbn. rewrite Eyx.
+        exists (gen_next g1), vx1. simpl. rewrite Eyx.
         splits; eauto using PTree.gss.
       - destruct (ENV1 y w Hlook) as [i' [vx' [Hv' [Hle' Hvr']]]].
-        exists i', vx'. cbn. rewrite Eyx.
+        exists i', vx'. simpl. rewrite Eyx.
         pose proof (BELOW y i' Hv') as Hi'.
         splits; eauto.
         rewrite PTree.gso by solve_ple_plt. exact Hle'. }
@@ -835,14 +845,14 @@ Section Correctness.
   Proof.
     intros rho es. unfold lower_targs_tl, lower_args_tl.
     induction es as [|[tt x] es' IH]; [reflexivity|].
-    cbn [lower_targs lower_args map snd]. rewrite IH. reflexivity.
+    simpl. rewrite IH. reflexivity.
   Qed.
 
   Lemma forall2_snd': forall sigma (es: list (S.typename * S.exp)) vs,
       Forall2 (fun te v => sim sigma (snd te) v) es vs ->
       Forall2 (sim sigma) (map snd es) vs.
   Proof.
-    induction 1; cbn; constructor; assumption.
+    induction 1; simpl; constructor; assumption.
   Qed.
 
   Lemma forward_sim_targs:
@@ -1085,7 +1095,7 @@ Section Correctness.
     destruct (in_split_key_distinct (fun lb => tag reg t (fst (fst lb)))
                 lbrs (c, binds_c, (sb_c, eb_c)) Hin Hnodup_l)
       as [pre [post [Hsplit Hpredist]]].
-    cbn [fst] in Hpredist.
+    simpl in Hpredist.
     assert (Hbinders_g: forall i, In i (map snd binds_c) -> Plt i (gen_next g3)).
     { intros i Hi. pose proof (Hltgb i Hi). solve_ple_plt. }
     assert (Hbcbnd: (Z.of_nat (Datatypes.length binds_c) <= Int.max_signed)%Z).
@@ -1180,7 +1190,7 @@ Section Correctness.
       Forall2 (sim sigma) (map snd targs) vs ->
       Forall2 (fun te v => sim sigma (snd te) v) targs vs.
   Proof.
-    intros sigma targs. induction targs as [|te targs' IH]; intros vs H; cbn in H.
+    intros sigma targs. induction targs as [|te targs' IH]; intros vs H; simpl in H.
     - inversion H; subst; constructor.
     - inversion H; subst.
       constructor; [assumption | apply IH; assumption].
