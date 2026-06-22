@@ -98,6 +98,7 @@ Fixpoint find_branch (branches: list branch) (c: cname): option branch :=
 
 Section EvalReg.
   Variable reg: type_registry.
+  Variable alloc_ok: typename -> cname -> list value -> Prop.
 
   Inductive eval (Φ: fundefs): env -> exp -> value -> Prop :=
   | eval_var: forall σ x v,
@@ -116,6 +117,7 @@ Section EvalReg.
       eval Φ σ (Call f args) v
   | eval_constr: forall σ t c targs vs,
       has_constructor reg t c (map fst targs) ->
+      alloc_ok t c vs ->
       eval_args Φ σ (map snd targs) vs ->
       Forall2 value_has_type vs (map fst targs) ->
       eval Φ σ (Constr t c targs) (VConstr t c vs)
@@ -168,6 +170,5 @@ Section EvalReg.
   | wf_env_nil: wf_env ENil
   | wf_env_cons: forall x v σ,
       wf_value v -> wf_env σ -> wf_env (ECons x v σ).
-
 
 End EvalReg.
