@@ -42,6 +42,7 @@ Module Default.
     build_program fenv 100%positive
       (LowerClightDefault.uci SP.reg)
       (LowerClightDefault.uei SP.reg)
+      []
       25%positive Φ.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
@@ -52,7 +53,8 @@ End Default.
 Module Char.
   #[local] Definition Φ := SP.program.
 
-  Axiom Hptr64: Archi.ptr64 = true.
+  Lemma Hptr64: Archi.ptr64 = true.
+  Proof. reflexivity. Qed.
 
   Definition leaf_dec: value -> bool := fun _ => false.
   Definition leaf_rel: mem -> value -> val -> Prop := fun _ _ _ => False.
@@ -76,6 +78,7 @@ Module Char.
     build_program fenv 100%positive
       (LowerClightChar.cuci SP.reg)
       (LowerClightChar.cuei SP.reg)
+      []
       25%positive Φ.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
@@ -86,7 +89,8 @@ End Char.
 Module CharArray.
   #[local] Definition Φ := SP.program.
 
-  Axiom Hptr64: Archi.ptr64 = true.
+  Lemma Hptr64: Archi.ptr64 = true.
+  Proof. reflexivity. Qed.
 
   Definition leaf_dec: value -> bool := fun _ => false.
   Definition leaf_rel: mem -> value -> val -> Prop := fun _ _ _ => False.
@@ -110,6 +114,7 @@ Module CharArray.
     build_program fenv 100%positive
       (LowerClightArray.ccuci SP.reg)
       (LowerClightArray.ccuei SP.reg)
+      []
       25%positive Φ.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.

@@ -1134,9 +1134,12 @@ Section CharCorrect.
     forall t c ats, S.has_constructor reg t c ats ->
       (Z.of_nat (Datatypes.length ats) <= Int.max_signed)%Z.
 
+  Variable custom_funs: list (S.var * function).
+
   Hypothesis fun_compiled:
     forall f fid xs body tlab,
       fenv f = Some fid ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = None ->
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       exists bfid fn params rho s e g0 g1 g2,
         Genv.find_symbol ge fid = Some bfid /\
@@ -1152,12 +1155,24 @@ Section CharCorrect.
         mon_ok (lower_exp fenv (cuci reg) (cuei reg) rho body g1) (s, e) g2 /\
         typeof e = tvalp.
 
-  Hypothesis Phi_no_ta:
+  Hypothesis Phi_wf:
     forall f xs body tlab,
-      S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_no_ta reg body.
+      S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
+
+  Hypothesis forward_sim_Call_custom:
+    forall sigma f fd args xs body tlab vs v,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some fd ->
+      Datatypes.length xs = Datatypes.length vs ->
+      S.eval reg (fun _ _ _ => True) Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      LowerClightCorrect.sim_args fenv ge (cuci reg) (cuei reg)
+        (LowerClightDefault.val_rel reg charleafdec charleafrel) sigma args vs ->
+      LowerClightCorrect.sim fenv ge (cuci reg) (cuei reg)
+        (LowerClightDefault.val_rel reg charleafdec charleafrel) sigma (S.Call f args) v.
 
   Definition forward_sim_char :=
     LowerClightCorrect.forward_sim reg fenv Phi ge (fun _ _ _ => True) (cuci reg) (cuei reg)
+      custom_funs
       (LowerClightDefault.val_rel reg charleafdec charleafrel)
       cval_rel_incr cval_rel_casted constrs_small
       (uci_correct charleafdec charleafrel charleaf_incr charleaf_casted
@@ -1167,6 +1182,6 @@ Section CharCorrect.
          charleaf_bool_complete charleaf_bool_sound charleaf_char_sound)
       (uei_miss charleafdec charleafrel charleafdec_bool charleafdec_char charleafdec_default
          charleaf_bool_sound charleaf_char_sound)
-      fun_compiled Phi_no_ta.
+      fun_compiled forward_sim_Call_custom Phi_wf.
 
 End CharCorrect.

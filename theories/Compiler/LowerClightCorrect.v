@@ -65,41 +65,39 @@ Qed.
 
 Hint Resolve loadv_mem_incr load_bitfield_mem_incr deref_loc_mem_incr: lower_clight.
 
-
-(* [exp_no_ta]: the expression doesn't have [Thunk] or [Apply] *)
-Inductive exp_no_ta (reg: S.type_registry): S.exp -> Prop :=
-| nta_var: forall x,
-    exp_no_ta reg (S.Var x)
-| nta_let: forall x e1 e2,
-    exp_no_ta reg e1 ->
-    exp_no_ta reg e2 ->
-    exp_no_ta reg (S.Let x e1 e2)
-| nta_call: forall f args,
-    Forall (exp_no_ta reg) args ->
-    exp_no_ta reg (S.Call f args)
-| nta_constr: forall t c args,
-    Forall (exp_no_ta reg) (map snd args) ->
-    exp_no_ta reg (S.Constr t c args)
-| nta_elim: forall t scrut branches default,
-    exp_no_ta reg scrut ->
-    Forall (fun br => exp_no_ta reg (snd br)) branches ->
-    exp_no_ta reg default ->
+Inductive exp_wf (reg: S.type_registry): S.exp -> Prop :=
+| wf_var: forall x,
+    exp_wf reg (S.Var x)
+| wf_let: forall x e1 e2,
+    exp_wf reg e1 ->
+    exp_wf reg e2 ->
+    exp_wf reg (S.Let x e1 e2)
+| wf_call: forall f args,
+    Forall (exp_wf reg) args ->
+    exp_wf reg (S.Call f args)
+| wf_constr: forall t c args,
+    Forall (exp_wf reg) (map snd args) ->
+    exp_wf reg (S.Constr t c args)
+| wf_elim: forall t scrut branches default,
+    exp_wf reg scrut ->
+    Forall (fun br => exp_wf reg (snd br)) branches ->
+    exp_wf reg default ->
     NoDup (map (fun br => tag reg t (S.branch_cname br)) branches) ->
     (forall c, S.find_branch branches c = None ->
        Forall (fun br => tag reg t (S.branch_cname br) <> tag reg t c) branches) ->
     Forall (fun br => Z.of_nat (Datatypes.length (S.branch_binders br)) <= Int.max_signed) branches ->
-    exp_no_ta reg (S.Elim t scrut branches default).
+    exp_wf reg (S.Elim t scrut branches default).
 
-Ltac inv_nta :=
+Ltac inv_wf :=
   match goal with
-  | H: exp_no_ta _ (S.Let _ _ _) |- _ => inv H
-  | H: exp_no_ta _ (S.Call _ _) |- _ => inv H
-  | H: exp_no_ta _ (S.Constr _ _ _) |- _ => inv H
-  | H: exp_no_ta _ (S.Elim _ _ _ _) |- _ => inv H
-  | H: exp_no_ta _ (S.Thunk _ _) |- _ => inv H
-  | H: exp_no_ta _ (S.Apply _ _) |- _ => inv H
+  | H: exp_wf _ (S.Let _ _ _) |- _ => inv H
+  | H: exp_wf _ (S.Call _ _) |- _ => inv H
+  | H: exp_wf _ (S.Constr _ _ _) |- _ => inv H
+  | H: exp_wf _ (S.Elim _ _ _ _) |- _ => inv H
+  | H: exp_wf _ (S.Thunk _ _) |- _ => inv H
+  | H: exp_wf _ (S.Apply _ _) |- _ => inv H
   end.
-Hint Extern 3 => inv_nta : lower_clight.
+Hint Extern 3 => inv_wf : lower_clight.
 Hint Extern 4 =>
        match goal with
        | H: Forall _ _ |- _ => rewrite Forall_forall in H
@@ -115,14 +113,14 @@ Proof.
 Qed.
 Hint Resolve find_branch_In : lower_clight.
 
-Lemma find_branch_no_ta: forall reg branches c br,
+Lemma find_branch_wf: forall reg branches c br,
   S.find_branch branches c = Some br ->
-  Forall (fun b => exp_no_ta reg (snd b)) branches ->
-  exp_no_ta reg (snd br).
+  Forall (fun b => exp_wf reg (snd b)) branches ->
+  exp_wf reg (snd br).
 Proof.
   intros; eauto with lower_clight.
 Qed.
-Hint Resolve find_branch_no_ta : lower_clight.
+Hint Resolve find_branch_wf : lower_clight.
 
 Lemma in_split_key_distinct:
   forall {A} (f: A -> nat) (l: list A) (x: A),
@@ -214,6 +212,7 @@ Section Correctness.
 
   Variable uci: S.typename -> S.cname -> constr_impl.
   Variable uei: S.typename -> elim_impl.
+  Variable custom_funs: list (S.var * function).
   Variable val_rel: mem -> type -> S.value -> val -> Prop.
   Hypothesis val_rel_incr: forall m ty v x,
       val_rel m ty v x ->
@@ -658,6 +657,7 @@ Section Correctness.
   Hypothesis fun_compiled:
     forall f fid xs body tlab,
       fenv f = Some fid ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = None ->
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       exists bfid fn params rho s e g0 g1 g2,
         Genv.find_symbol ge fid = Some bfid /\
@@ -690,12 +690,13 @@ Section Correctness.
       sim (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall2 (val_rel m tvalp) vs vals ->
       fenv f = Some fid ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = None ->
     exists m' vres,
       has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
       mem_incr m m' /\ val_rel m' tvalp v vres.
   Proof.
-    intros f xs body tlab vs v m vals fid Hlk Hlen IHbody Hvr Ef.
-    destruct (fun_compiled f fid xs body tlab Ef Hlk)
+    intros f xs body tlab vs v m vals fid Hlk Hlen IHbody Hvr Ef Ecustom.
+    destruct (fun_compiled f fid xs body tlab Ef Ecustom Hlk)
       as (bfid & fn & params & rho & s & e & g0 & g1 & g2 &
           Hsym & Hfunct & Hparams & Hvars & Hretty & Htyfn & Hnorepet & Hdisj &
           Hbody & Hbp & Hle & Htye).
@@ -789,15 +790,26 @@ Section Correctness.
       rewrite H3; eapply cast_val_casted, val_rel_casted; eauto.
   Qed.
 
+  Hypothesis forward_sim_Call_custom:
+    forall sigma f fd args xs body tlab vs v,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some fd ->
+      Datatypes.length xs = Datatypes.length vs ->
+      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      sim_args sigma args vs ->
+      sim sigma (S.Call f args) v.
+  Hint Resolve forward_sim_Call_custom: lower_clight.
+  
   Lemma forward_sim_Call:
     forall sigma f args xs body tlab vs v,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = None ->
       Datatypes.length xs = Datatypes.length vs ->
       sim (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       sim_args sigma args vs ->
       sim sigma (S.Call f args) v.
   Proof.
-    intros * LK LEN IH SA ? * ENV BELOW LOW.
+    intros * LK E LEN IH SA ? * ENV BELOW LOW.
     simpl in LOW.
     destruct (fenv f) as [fid|] eqn:Ef; monadInv LOW.
     monadInv LOW. monadInv LOW.
@@ -1197,9 +1209,9 @@ Section Correctness.
   Qed.
   Hint Resolve forall2_snd: lower_clight.
 
-  Hypothesis Phi_no_ta:
+  Hypothesis Phi_wf:
     forall f xs body tlab,
-      S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_no_ta reg body.
+      S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
   Hint Constructors S.eval: lower_clight.
 
@@ -1210,18 +1222,21 @@ Section Correctness.
          end: lower_clight.
   
   Lemma forward_sim_all:
-    (forall sigma e v, S.eval reg alloc_ok Phi sigma e v -> exp_no_ta reg e -> sim sigma e v) /\
+    (forall sigma e v, S.eval reg alloc_ok Phi sigma e v -> exp_wf reg e -> sim sigma e v) /\
     (forall sigma es vs, S.eval_args reg alloc_ok Phi sigma es vs ->
-                         Forall (exp_no_ta reg) es -> Forall2 (sim sigma) es vs).
+                         Forall (exp_wf reg) es -> Forall2 (sim sigma) es vs).
   Proof.
     apply (S.eval_mut);
       intros; eauto 10 with lower_clight.
+    destruct (find (fun '(id, _) => String.eqb id f) custom_funs) eqn:E.
+    - eauto with lower_clight.
+    - eapply forward_sim_Call; eauto with lower_clight.
   Qed.
 
   Theorem forward_sim:
     forall sigma e v rho le m s re g g',
       S.eval reg alloc_ok Phi sigma e v ->
-      exp_no_ta reg e ->
+      exp_wf reg e ->
       env_rel rho sigma le m ->
       venv_below rho (gen_next g) ->
       mon_ok (lower_exp fenv uci uei rho e g) (s, re) g' ->

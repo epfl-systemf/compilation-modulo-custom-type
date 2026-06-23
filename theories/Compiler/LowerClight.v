@@ -35,8 +35,14 @@ Fixpoint fresh_tag_aux
       else fresh_tag_aux rest t c (acc + List.length cs)
   end.
 
+Fixpoint num_constructors (reg: type_registry): nat :=
+  match reg with
+  | [] => 0
+  | (_, cs) :: rest => List.length cs + num_constructors rest
+  end.
+
 Definition tag (reg: type_registry) (t: typename) (c: cname): nat :=
-  match fresh_tag_aux reg t c 0 with Some n => n | None => 0 end.
+  match fresh_tag_aux reg t c 0 with Some n => n | None => num_constructors reg end.
 
 Record generator := mkgenerator {
                         gen_next: positive;
@@ -137,6 +143,8 @@ Section Lowering.
   Variable user_constr_impl: typename -> cname -> constr_impl.
   Variable user_elim_impl: typename -> elim_impl.
 
+  Variable custom_funs: list (var * function).
+
   Fixpoint lower_args (lower_exp: venv -> exp -> mon (statement * expr))
     (rho: venv) (es: list exp) {struct es}
     : mon (statement * list expr) :=
@@ -218,53 +226,55 @@ Section Lowering.
     | Err e => Error e
     end.
 
-  Definition lower_fundef (fd: Calculus.fundef): res (ident * function) :=
+  Definition lower_fundef (fd: Calculus.fundef): res function :=
     let '(f, xs, body, _tlab) := fd in
-    match fenv f with
-    | Some fid =>
-        match run ('(params, rho) <- bind_params xs ;;
-                   '(s, e) <- lower_exp rho body ;;
-                   ret (params, s, e)) with
-        | OK (params, s, e, final) =>
-            OK (fid,
-                mkfunction tvalp cc_default params []
-                  (rev (gen_trail final))
-                  (Ssequence s (Sreturn (Some e))))
-        | Error m => Error m
-        end
-    | None => Error (msg "lower_fundef: unbound function name")
+    match run ('(params, rho) <- bind_params xs ;;
+               '(s, e) <- lower_exp rho body ;;
+               ret (params, s, e)) with
+    | OK (params, s, e, final) =>
+        OK (mkfunction tvalp cc_default params []
+              (rev (gen_trail final))
+              (Ssequence s (Sreturn (Some e))))
+    | Error m => Error m
     end.
+
+  Open Scope error_monad_scope.
 
   Fixpoint lower_fundefs (Phi: fundefs)
     : res (list (ident * globdef fundef type)) :=
     match Phi with
     | [] => OK []
     | fd :: rest =>
-        match lower_fundef fd with
-        | OK (fid, f) =>
-            match lower_fundefs rest with
-            | OK gs => OK ((fid, Gfun (Ctypes.Internal f)) :: gs)
-            | Error m => Error m
+        let '(f, _, _, _) := fd in
+        match fenv f with
+        | Some fid =>
+            match find (fun '(id, _) => String.eqb id f) custom_funs with
+            | Some (_, func) =>
+                do gs <- lower_fundefs rest;
+                OK ((fid, Gfun (Ctypes.Internal func)) :: gs)
+            | None =>
+                do func <- lower_fundef fd;
+                do gs <- lower_fundefs rest;
+                OK ((fid, Gfun (Ctypes.Internal func)) :: gs)
             end
-        | Error m => Error m
+        | None => Error (msg "lower_fundefs: unbound function name")
         end
     end.
 
 End Lowering.
 
+Open Scope error_monad_scope.
 Definition malloc_def: ident * globdef fundef type :=
   (_malloc, Gfun (Ctypes.External EF_malloc [tulong] tvoidptr cc_default)).
 
 Definition build_program
   (fenv: var -> option ident) (first_temp: positive)
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (custom_funs: list (var * function))
   (main_id: ident) (Phi: fundefs): res Clight.program :=
-  match lower_fundefs fenv first_temp uci uei Phi with
-  | OK defs =>
-      let alldefs := malloc_def :: defs in
-      Ctypes.make_program [] alldefs (map fst alldefs) main_id
-  | Error e => Error e
-  end.
+  do defs <- lower_fundefs fenv first_temp uci uei custom_funs Phi;
+  let alldefs := malloc_def :: defs in
+  Ctypes.make_program [] alldefs (map fst alldefs) main_id.
 
 Definition prog_fun_base: positive := 100%positive.
 
@@ -276,11 +286,12 @@ Fixpoint assign_funs (Phi: fundefs) (next: positive): venv :=
 
 Definition build_program_auto
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (custom_funs: list (var * function))
   (Phi: fundefs): res Clight.program :=
   let al := assign_funs Phi prog_fun_base in
   let first_temp := Pos.add prog_fun_base (Pos.of_nat (length Phi)) in
   match lookup_venv al "main"%string with
   | Some main_id =>
-      build_program (lookup_venv al) first_temp uci uei main_id Phi
+      build_program (lookup_venv al) first_temp uci uei custom_funs main_id Phi
   | None => Error (msg "build_program_auto: missing main")
   end.

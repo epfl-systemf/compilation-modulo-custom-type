@@ -1487,9 +1487,12 @@ Section ArrayBackend.
     forall t c ats, S.has_constructor reg t c ats ->
       (Z.of_nat (Datatypes.length ats) <= Int.max_signed)%Z.
 
+  Variable custom_funs: list (S.var * function).
+
   Hypothesis fun_compiled:
     forall f fid xs body tlab,
       fenv f = Some fid ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = None ->
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       exists bfid fn params rho s e g0 g1 g2,
         Genv.find_symbol ge fid = Some bfid /\
@@ -1505,13 +1508,23 @@ Section ArrayBackend.
         mon_ok (lower_exp fenv (ccuci reg) (ccuei reg) rho body g1) (s, e) g2 /\
         typeof e = tvalp.
 
-  Hypothesis Phi_no_ta:
+  Hypothesis Phi_wf:
     forall f xs body tlab,
-      S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_no_ta reg body.
+      S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
+
+  Hypothesis forward_sim_Call_custom:
+    forall sigma f fd args xs body tlab vs v,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some fd ->
+      Datatypes.length xs = Datatypes.length vs ->
+      S.eval reg array_alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      LowerClightCorrect.sim_args fenv ge (ccuci reg) (ccuei reg) cval_rel sigma args vs ->
+      LowerClightCorrect.sim fenv ge (ccuci reg) (ccuei reg) cval_rel sigma (S.Call f args) v.
 
   Definition forward_sim_array :=
     LowerClightCorrect.forward_sim reg fenv Phi ge array_alloc_ok (ccuci reg) (ccuei reg)
+      custom_funs
       cval_rel cval_rel_incr cval_rel_casted constrs_small
-      uci_correct uei_correct_hit uei_correct_miss fun_compiled Phi_no_ta.
+      uci_correct uei_correct_hit uei_correct_miss fun_compiled forward_sim_Call_custom Phi_wf.
 
 End ArrayBackend.
