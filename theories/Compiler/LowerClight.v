@@ -251,3 +251,36 @@ Section Lowering.
     end.
 
 End Lowering.
+
+Definition malloc_def: ident * globdef fundef type :=
+  (_malloc, Gfun (Ctypes.External EF_malloc [tulong] tvoidptr cc_default)).
+
+Definition build_program
+  (fenv: var -> option ident) (first_temp: positive)
+  (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (main_id: ident) (Phi: fundefs): res Clight.program :=
+  match lower_fundefs fenv first_temp uci uei Phi with
+  | OK defs =>
+      let alldefs := malloc_def :: defs in
+      Ctypes.make_program [] alldefs (map fst alldefs) main_id
+  | Error e => Error e
+  end.
+
+Definition prog_fun_base: positive := 100%positive.
+
+Fixpoint assign_funs (Phi: fundefs) (next: positive): venv :=
+  match Phi with
+  | [] => []
+  | (f, _, _, _) :: rest => (f, next) :: assign_funs rest (Pos.succ next)
+  end.
+
+Definition build_program_auto
+  (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (Phi: fundefs): res Clight.program :=
+  let al := assign_funs Phi prog_fun_base in
+  let first_temp := Pos.add prog_fun_base (Pos.of_nat (length Phi)) in
+  match lookup_venv al "main"%string with
+  | Some main_id =>
+      build_program (lookup_venv al) first_temp uci uei main_id Phi
+  | None => Error (msg "build_program_auto: missing main")
+  end.
