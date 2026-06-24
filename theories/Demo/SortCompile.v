@@ -102,8 +102,9 @@ Proof.
   destruct (f =? "char_le") eqn:E3; [apply String.eqb_eq in E3; subst f; vm_compute in Hl; inversion Hl; subst; solve_wf | ].
   destruct (f =? "insert") eqn:E4; [apply String.eqb_eq in E4; subst f; vm_compute in Hl; inversion Hl; subst; solve_wf | ].
   destruct (f =? "sort") eqn:E5; [apply String.eqb_eq in E5; subst f; vm_compute in Hl; inversion Hl; subst; solve_wf | ].
-  destruct (f =? "main") eqn:E6; [apply String.eqb_eq in E6; subst f; vm_compute in Hl; inversion Hl; subst; solve_wf | ].
-  simpl in Hl; rewrite E1, E2, E3, E4, E5, E6 in Hl; discriminate Hl.
+  destruct (f =? "print") eqn:E6; [apply String.eqb_eq in E6; subst f; vm_compute in Hl; inversion Hl; subst; solve_wf | ].
+  destruct (f =? "main") eqn:E7; [apply String.eqb_eq in E7; subst f; vm_compute in Hl; inversion Hl; subst; solve_wf | ].
+  simpl in Hl; rewrite E1, E2, E3, E4, E5, E6, E7 in Hl; discriminate Hl.
 Qed.
 
 Ltac solve_mon_ok :=
@@ -154,7 +155,8 @@ Module Default.
                 else if s =? "char_le" then Some 22%positive
                 else if s =? "insert" then Some 23%positive
                 else if s =? "sort" then Some 24%positive
-                else if s =? "main" then Some 25%positive
+                else if s =? "print" then Some 25%positive
+                else if s =? "main" then Some 26%positive
                 else None.
                                                           
   #[local] Definition prog: res Clight.program :=
@@ -162,7 +164,7 @@ Module Default.
       (LowerClightDefault.uci SP.reg)
       (LowerClightDefault.uei SP.reg)
       []
-      25%positive Φ.
+      26%positive Φ.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
   Proof. reflexivity. Qed.
@@ -214,6 +216,7 @@ Module Default.
     destruct (f =? "char_le") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
     destruct (f =? "insert") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
     destruct (f =? "sort") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
+    destruct (f =? "print") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
     destruct (f =? "main") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
     inv Hf.
   Qed.
@@ -257,7 +260,8 @@ Module Char.
                 else if s =? "char_le" then Some 22%positive
                 else if s =? "insert" then Some 23%positive
                 else if s =? "sort" then Some 24%positive
-                else if s =? "main" then Some 25%positive
+                else if s =? "print" then Some 25%positive
+                else if s =? "main" then Some 26%positive
                 else None.
                                                           
   #[local] Definition prog: res Clight.program :=
@@ -265,7 +269,7 @@ Module Char.
       (LowerClightChar.cuci SP.reg)
       (LowerClightChar.cuei SP.reg)
       []
-      25%positive Φ.
+      26%positive Φ.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
   Proof. reflexivity. Qed.
@@ -305,7 +309,8 @@ Module CharArray.
                 else if s =? "char_le" then Some 22%positive
                 else if s =? "insert" then Some 23%positive
                 else if s =? "sort" then Some 24%positive
-                else if s =? "main" then Some 25%positive
+                else if s =? "print" then Some 26%positive
+                else if s =? "main" then Some 27%positive
                 else None.
                                                           
   #[local] Definition prog: res Clight.program :=
@@ -313,7 +318,7 @@ Module CharArray.
       (LowerClightArray.ccuci SP.reg)
       (LowerClightArray.ccuei SP.reg)
       []
-      25%positive Φ.
+      26%positive Φ.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
   Proof. reflexivity. Qed.

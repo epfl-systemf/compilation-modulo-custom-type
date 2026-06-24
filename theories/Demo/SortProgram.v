@@ -8,7 +8,9 @@ Definition reg: type_registry :=
   [ ("Bool", [("False", []); ("True", [])]);
     ("Char", [("MkChar", ["Bool"; "Bool"; "Bool"; "Bool";
                           "Bool"; "Bool"; "Bool"; "Bool"])]);
-    ("List", [("Nil", []); ("Cons", ["Char"; "List"])]) ].
+    ("List", [("Nil", []); ("Cons", ["Char"; "List"])])
+    (* ("Unit", [("tt", [])]) *)
+  ].
 
 Definition bFalse: exp := Constr "Bool" "False" [].
 Definition bTrue: exp := Constr "Bool" "True" [].
@@ -102,7 +104,10 @@ Definition f_sort: fundef :=
        MkBranch "Cons" ["h"; "t"]
          (Call "insert" [Var "h"; Call "sort" [Var "t"]]) ]
      nilE,
-   None).
+    None).
+
+Definition f_print: fundef :=
+  ("print", [("x", None)], Var "x", None).
 
 Definition f_main: fundef :=
   ("main", [],
@@ -111,8 +116,8 @@ Definition f_main: fundef :=
         (consE (charE bTrue bFalse bFalse bFalse bFalse bFalse bFalse bFalse)
            (consE (charE bTrue bTrue bFalse bFalse bFalse bFalse bFalse bFalse)
               nilE)))
-     (Call "sort" [Var "l"]),
+     (Call "print" [Call "sort" [Var "l"]]),
    None).
 
 Definition program: fundefs :=
-  [f_not; f_beq; f_char_le; f_insert; f_sort; f_main].
+  [f_not; f_beq; f_char_le; f_insert; f_sort; f_print; f_main].
