@@ -192,7 +192,7 @@ Module Default.
         Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
   Proof. eexists; split; vm_compute; reflexivity. Qed.
 
-  #[local] Definition custom_funs: list (var * function) := [].
+  #[local] Definition custom_funs: list (var * custom_impl) := [].
 
   Lemma fun_compiled: forall f fid xs body tlab,
     fenv f = Some fid ->
@@ -221,22 +221,23 @@ Module Default.
     inv Hf.
   Qed.
 
-  Lemma forward_sim_Call_custom:
-    forall sigma f fd args xs body tlab vs v,
-      lookup_fun SP.program f = Some (xs, body, tlab) ->
-      find (fun '(id, _) => String.eqb id f) custom_funs = Some fd ->
+  Lemma forward_sim_funcall_custom:
+    forall f fid fd xs body tlab vs v m vals,
+      S.lookup_fun SP.program f = Some (xs, body, tlab) ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
+      fenv f = Some fid ->
       Datatypes.length xs = Datatypes.length vs ->
-      eval SP.reg (fun _ _ _ => True) SP.program (extend_env_list ENil (map fst xs) vs) body v ->
-      LowerClightCorrect.sim_args fenv ge (LowerClightDefault.uci SP.reg) (LowerClightDefault.uei SP.reg)
-        (LowerClightDefault.val_rel SP.reg leaf_dec leaf_rel) sigma args vs ->
-      LowerClightCorrect.sim fenv ge (LowerClightDefault.uci SP.reg) (LowerClightDefault.uei SP.reg)
-        (LowerClightDefault.val_rel SP.reg leaf_dec leaf_rel) sigma (Call f args) v.
+      S.eval SP.reg (fun _ _ _ => True) SP.program (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      Forall2 (LowerClightDefault.val_rel SP.reg leaf_dec leaf_rel m tvalp) vs vals ->
+      exists m' vres,
+        has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
+          mem_incr m m' /\ LowerClightDefault.val_rel SP.reg leaf_dec leaf_rel m' tvalp v vres.
   Proof. intros. inv H0. Qed.
-
+    
   Definition forward_sim_sort_default :=
     LowerClightDefault.forward_sim_default SP.reg fenv SP.program ge Hptr64
       leaf_dec leaf_rel leaf_incr leaf_casted malloc_link tags_lt constrs_small
-      custom_funs fun_compiled Phi_wf default_no_leaf forward_sim_Call_custom.
+      custom_funs fun_compiled Phi_wf default_no_leaf forward_sim_funcall_custom.
 End Default.
 
 Module Char.

@@ -143,7 +143,8 @@ Section Lowering.
   Variable user_constr_impl: typename -> cname -> constr_impl.
   Variable user_elim_impl: typename -> elim_impl.
 
-  Variable custom_funs: list (var * function).
+  Definition custom_impl := venv -> mon (statement * expr).
+  Variable custom_funs: list (var * custom_impl).
 
   Fixpoint lower_args (lower_exp: venv -> exp -> mon (statement * expr))
     (rho: venv) (es: list exp) {struct es}
@@ -226,7 +227,8 @@ Section Lowering.
     | Err e => Error e
     end.
 
-  Definition lower_fundef (fd: Calculus.fundef): res function :=
+  Definition lower_fundef (lower_exp: venv -> exp -> mon (statement * expr))
+    (fd: Calculus.fundef): res function :=
     let '(f, xs, body, _tlab) := fd in
     match run ('(params, rho) <- bind_params xs ;;
                '(s, e) <- lower_exp rho body ;;
@@ -249,11 +251,12 @@ Section Lowering.
         match fenv f with
         | Some fid =>
             match find (fun '(id, _) => String.eqb id f) custom_funs with
-            | Some (_, func) =>
+            | Some (_, genfunc) =>
+                do func <- lower_fundef (fun rho _ => genfunc rho) fd;
                 do gs <- lower_fundefs rest;
                 OK ((fid, Gfun (Ctypes.Internal func)) :: gs)
             | None =>
-                do func <- lower_fundef fd;
+                do func <- lower_fundef lower_exp fd;
                 do gs <- lower_fundefs rest;
                 OK ((fid, Gfun (Ctypes.Internal func)) :: gs)
             end
@@ -270,7 +273,7 @@ Definition malloc_def: ident * globdef fundef type :=
 Definition build_program
   (fenv: var -> option ident) (first_temp: positive)
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
-  (custom_funs: list (var * function))
+  (custom_funs: list (var * custom_impl))
   (main_id: ident) (Phi: fundefs): res Clight.program :=
   do defs <- lower_fundefs fenv first_temp uci uei custom_funs Phi;
   let alldefs := malloc_def :: defs in
@@ -286,7 +289,7 @@ Fixpoint assign_funs (Phi: fundefs) (next: positive): venv :=
 
 Definition build_program_auto
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
-  (custom_funs: list (var * function))
+  (custom_funs: list (var * custom_impl))
   (Phi: fundefs): res Clight.program :=
   let al := assign_funs Phi prog_fun_base in
   let first_temp := Pos.add prog_fun_base (Pos.of_nat (length Phi)) in

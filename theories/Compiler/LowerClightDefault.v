@@ -742,7 +742,7 @@ Section Default.
     forall t c ats, S.has_constructor reg t c ats ->
       (Z.of_nat (Datatypes.length ats) <= Int.max_signed)%Z.
 
-  Variable custom_funs: list (S.var * function).
+  Variable custom_funs: list (S.var * custom_impl).
 
   Hypothesis fun_compiled:
     forall f fid xs body tlab,
@@ -790,18 +790,21 @@ Section Default.
     uei_miss t scrut_e lbrs sd def_e g sbody res_e g' Hmon le m c vs vk v nbody
              Hevscrut Hvrk (default_no_leaf t c vs) Halldist Hnb Hdefault.
 
-  Hypothesis forward_sim_Call_custom:
-    forall sigma f fd args xs body tlab vs v,
+  Hypothesis forward_sim_funcall_custom:
+    forall f fid fd xs body tlab vs v m vals,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
-      find (fun '(id, _) => String.eqb id f) custom_funs = Some fd ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
+      fenv f = Some fid ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg (fun _ _ _ => True) Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
-      LowerClightCorrect.sim_args fenv ge uci uei val_rel sigma args vs ->
-      LowerClightCorrect.sim fenv ge uci uei val_rel sigma (S.Call f args) v.
-
+      Forall2 (val_rel m tvalp) vs vals ->
+      exists m' vres,
+        has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
+          mem_incr m m' /\ val_rel m' tvalp v vres.
+  
   Definition forward_sim_default :=
     LowerClightCorrect.forward_sim reg fenv Phi ge (fun _ _ _ => True) uci uei
       custom_funs val_rel val_rel_incr val_rel_casted constrs_small
-      uci_correct' uei_hit' uei_miss' fun_compiled forward_sim_Call_custom Phi_wf.
+      uci_correct' uei_hit' uei_miss' fun_compiled forward_sim_funcall_custom Phi_wf.
 
 End Default.

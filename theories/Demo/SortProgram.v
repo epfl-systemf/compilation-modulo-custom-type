@@ -9,7 +9,6 @@ Definition reg: type_registry :=
     ("Char", [("MkChar", ["Bool"; "Bool"; "Bool"; "Bool";
                           "Bool"; "Bool"; "Bool"; "Bool"])]);
     ("List", [("Nil", []); ("Cons", ["Char"; "List"])])
-    (* ("Unit", [("tt", [])]) *)
   ].
 
 Definition bFalse: exp := Constr "Bool" "False" [].

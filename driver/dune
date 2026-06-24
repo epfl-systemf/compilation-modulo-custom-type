@@ -1,0 +1,4 @@
+(executable
+ (name compile)
+ (libraries extracted printers)
+ (flags (:standard -w -a)))

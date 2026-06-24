@@ -212,7 +212,7 @@ Section Correctness.
 
   Variable uci: S.typename -> S.cname -> constr_impl.
   Variable uei: S.typename -> elim_impl.
-  Variable custom_funs: list (S.var * function).
+  Variable custom_funs: list (S.var * custom_impl).
   Variable val_rel: mem -> type -> S.value -> val -> Prop.
   Hypothesis val_rel_incr: forall m ty v x,
       val_rel m ty v x ->
@@ -790,14 +790,49 @@ Section Correctness.
       rewrite H3; eapply cast_val_casted, val_rel_casted; eauto.
   Qed.
 
-  Hypothesis forward_sim_Call_custom:
+  Hypothesis forward_sim_funcall_custom:
+    forall f fid fd xs body tlab vs v m vals,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
+      fenv f = Some fid ->
+      Datatypes.length xs = Datatypes.length vs ->
+      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      Forall2 (val_rel m tvalp) vs vals ->
+      exists m' vres,
+        has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
+          mem_incr m m' /\ val_rel m' tvalp v vres.
+
+  Lemma forward_sim_Call_custom:
     forall sigma f fd args xs body tlab vs v,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
-      find (fun '(id, _) => String.eqb id f) custom_funs = Some fd ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       sim_args sigma args vs ->
       sim sigma (S.Call f args) v.
+  Proof.
+    intros * LK E LEN IH SA ? * ENV BELOW LOW.
+    simpl in LOW.
+    destruct (fenv f) as [fid|] eqn:Ef; monadInv LOW.
+    monadInv LOW. monadInv LOW.
+    eapply gensym_inv in EQ0 as [? ?]; subst.
+    exploit SA; eauto.
+    intros (le1 & m1 & vals & Hexec1 & INCR & EVALS & RELS & Henv1 & Hple1 & Hframe1 & ?).
+    assert (LEN': Datatypes.length xs = Datatypes.length b).
+    { rewrite LEN, (Forall2_length RELS), <- (Forall2_length EVALS). reflexivity. }
+    exploit forward_sim_funcall_custom; eauto.
+    intros (m2 & vres & CALL & INCR' & Hvres).
+    rewrite LEN' in CALL. unfold ty_fn_n in CALL.
+    assert (Htyp: Forall (fun e => typeof e = tvalp) b).
+    { eapply Forall_impl; eauto. intros ? [? [-> _]]; auto. }
+    eexists; exists m2; exists vres.
+    splits;
+      simpl;
+      eauto using mem_incr_trans, PTree.gss with lower_clight.
+    eapply exec_Sseq_E0; eauto. unfold ty_fn_n.
+    eapply call_bridge; eauto.
+    eapply eval_exprlist_tvalp; eauto.
+  Qed.
   Hint Resolve forward_sim_Call_custom: lower_clight.
   
   Lemma forward_sim_Call:
@@ -1228,8 +1263,9 @@ Section Correctness.
   Proof.
     apply (S.eval_mut);
       intros; eauto 10 with lower_clight.
-    destruct (find (fun '(id, _) => String.eqb id f) custom_funs) eqn:E.
-    - eauto with lower_clight.
+    destruct (find (fun '(id, _) => String.eqb id f) custom_funs) as [[]|] eqn:E.
+    - apply find_some in E as E'; destruct E' as [_ E']; apply String.eqb_eq in E'; subst.
+      eapply forward_sim_Call_custom; eauto with lower_clight.
     - eapply forward_sim_Call; eauto with lower_clight.
   Qed.
 
@@ -1487,7 +1523,7 @@ Proof.
 Qed.
 
 Lemma lower_fundef_spec: forall fenv ft uci uei f xs body tlab fn,
-  lower_fundef fenv ft uci uei (f, xs, body, tlab) = OK fn ->
+  lower_fundef ft (lower_exp fenv uci uei) (f, xs, body, tlab) = OK fn ->
   exists params rho s e g1 g2,
     mon_ok (bind_params xs (mkgenerator ft [])) (params, rho) g1 /\
     mon_ok (lower_exp fenv uci uei rho body g1) (s, e) g2 /\
@@ -1516,7 +1552,7 @@ Lemma lower_fundefs_spec: forall fenv ft uci uei cf Phi defs f fid xs body tlab,
   find (fun '(id, _) => String.eqb id f) cf = None ->
   lookup_fun Phi f = Some (xs, body, tlab) ->
   exists fn, In (fid, Gfun (Internal fn)) defs /\
-             lower_fundef fenv ft uci uei (f, xs, body, tlab) = OK fn.
+             lower_fundef ft (lower_exp fenv uci uei) (f, xs, body, tlab) = OK fn.
 Proof.
   intros fenv ft uci uei cf Phi. induction Phi as [|[[[g xs0] body0] tlab0] rest IH];
     intros defs f fid xs body tlab Hlf Hfenv Hfind Hlk; simpl in Hlf, Hlk.
@@ -1527,20 +1563,22 @@ Proof.
       inversion Hlk; subst xs0 body0 tlab0.
       rewrite Hfenv in Eg; inversion Eg; subst fid0.
       rewrite Hfind in Hlf.
-      destruct (lower_fundef fenv ft uci uei (f, xs, body, tlab)) as [func|] eqn:Elf;
-        [|discriminate Hlf].
+      destruct (lower_fundef ft (lower_exp fenv uci uei) (f, xs, body, tlab))
+        as [func|] eqn:Elf; [|discriminate Hlf].
       destruct (lower_fundefs fenv ft uci uei cf rest) as [gs|] eqn:Elfs;
         [|discriminate Hlf].
       simpl in Hlf. inversion Hlf; subst defs.
       exists func. split; [left; reflexivity | reflexivity].
     + (* f <> g: recurse in tail *)
-      destruct (find (fun '(id, _) => String.eqb id g) cf) as [[gid func]|] eqn:Efc.
-      * destruct (lower_fundefs fenv ft uci uei cf rest) as [gs|] eqn:Elfs;
+      destruct (find (fun '(id, _) => String.eqb id g) cf) as [[gid genfunc]|] eqn:Efc.
+      * destruct (lower_fundef ft (fun rho _ => genfunc rho) (g, xs0, body0, tlab0)) as [func|] eqn:Elf;
+          [|discriminate Hlf].
+        destruct (lower_fundefs fenv ft uci uei cf rest) as [gs|] eqn:Elfs;
           [|discriminate Hlf].
         simpl in Hlf. inversion Hlf; subst defs.
         destruct (IH gs f fid xs body tlab eq_refl Hfenv Hfind Hlk) as [fn [Hin Helf]].
         exists fn. split; [right; exact Hin | exact Helf].
-      * destruct (lower_fundef fenv ft uci uei (g, xs0, body0, tlab0)) as [func|] eqn:Elf;
+      * destruct (lower_fundef ft (lower_exp fenv uci uei) (g, xs0, body0, tlab0)) as [func|] eqn:Elf;
           [|discriminate Hlf].
         destruct (lower_fundefs fenv ft uci uei cf rest) as [gs|] eqn:Elfs;
           [|discriminate Hlf].

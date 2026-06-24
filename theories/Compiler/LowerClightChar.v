@@ -1134,7 +1134,7 @@ Section CharCorrect.
     forall t c ats, S.has_constructor reg t c ats ->
       (Z.of_nat (Datatypes.length ats) <= Int.max_signed)%Z.
 
-  Variable custom_funs: list (S.var * function).
+  Variable custom_funs: list (S.var * custom_impl).
 
   Hypothesis fun_compiled:
     forall f fid xs body tlab,
@@ -1159,17 +1159,18 @@ Section CharCorrect.
     forall f xs body tlab,
       S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
-  Hypothesis forward_sim_Call_custom:
-    forall sigma f fd args xs body tlab vs v,
+  Hypothesis forward_sim_funcall_custom:
+    forall f fid fd xs body tlab vs v m vals,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
-      find (fun '(id, _) => String.eqb id f) custom_funs = Some fd ->
+      find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
+      fenv f = Some fid ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg (fun _ _ _ => True) Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
-      LowerClightCorrect.sim_args fenv ge (cuci reg) (cuei reg)
-        (LowerClightDefault.val_rel reg charleafdec charleafrel) sigma args vs ->
-      LowerClightCorrect.sim fenv ge (cuci reg) (cuei reg)
-        (LowerClightDefault.val_rel reg charleafdec charleafrel) sigma (S.Call f args) v.
-
+      Forall2 (cval_rel m tvalp) vs vals ->
+      exists m' vres,
+        has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
+          mem_incr m m' /\ cval_rel m' tvalp v vres.
+  
   Definition forward_sim_char :=
     LowerClightCorrect.forward_sim reg fenv Phi ge (fun _ _ _ => True) (cuci reg) (cuei reg)
       custom_funs
@@ -1182,6 +1183,6 @@ Section CharCorrect.
          charleaf_bool_complete charleaf_bool_sound charleaf_char_sound)
       (uei_miss charleafdec charleafrel charleafdec_bool charleafdec_char charleafdec_default
          charleaf_bool_sound charleaf_char_sound)
-      fun_compiled forward_sim_Call_custom Phi_wf.
+      fun_compiled forward_sim_funcall_custom Phi_wf.
 
 End CharCorrect.
