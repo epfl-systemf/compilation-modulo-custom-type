@@ -64,6 +64,23 @@ let precedence = function
   | Ebinop(Oxor, _, _, _) -> (7, LtoR)
   | Ebinop(Oor, _, _, _) -> (6, LtoR)
 
+(* Type of each temporary / parameter of the function being printed.
+   Clight leaves casts implicit at assignments and pointer arithmetic;
+   we re-insert them as explicit C casts so the output type-checks. *)
+
+let temp_types = Hashtbl.create 64
+
+let typeof = function
+  | Econst_int(_, ty) | Econst_float(_, ty) | Econst_single(_, ty)
+  | Econst_long(_, ty) | Evar(_, ty) | Etempvar(_, ty)
+  | Ederef(_, ty) | Eaddrof(_, ty) | Eunop(_, _, ty)
+  | Ebinop(_, _, _, ty) | Ecast(_, ty) | Efield(_, _, ty)
+  | Esizeof(_, ty) | Ealignof(_, ty) -> ty
+
+let cast_to_temp id e =
+  try name_type (Hashtbl.find temp_types id)
+  with Not_found -> name_type (typeof e)
+
 (* Expressions *)
 
 let rec expr p (prec, e) =
@@ -102,6 +119,9 @@ let rec expr p (prec, e) =
       fprintf p "%s%a" (name_unop op) expr (prec', a1)
   | Eaddrof(a1, _) ->
       fprintf p "&%a" expr (prec', a1)
+  | Ebinop((Oadd|Osub) as op, a1, a2, (Tpointer _ as ty)) ->
+      fprintf p "(%s)%a@ %s %a"
+                 (name_type ty) expr (15, a1) (name_binop op) expr (prec2, a2)
   | Ebinop(op, a1, a2, _) ->
       fprintf p "%a@ %s %a"
                  expr (prec1, a1) (name_binop op) expr (prec2, a2)
@@ -131,9 +151,11 @@ let rec print_stmt p s =
   | Sskip ->
       fprintf p "/*skip*/;"
   | Sassign(e1, e2) ->
-      fprintf p "@[<hv 2>%a =@ %a;@]" print_expr e1 print_expr e2
+      fprintf p "@[<hv 2>%a =@ (%s)(%a);@]"
+                print_expr e1 (name_type (typeof e1)) print_expr e2
   | Sset(id, e2) ->
-      fprintf p "@[<hv 2>%s =@ %a;@]" (temp_name id) print_expr e2
+      fprintf p "@[<hv 2>%s =@ (%s)(%a);@]"
+                (temp_name id) (cast_to_temp id e2) print_expr e2
   | Scall(None, e1, el) ->
       fprintf p "@[<hv 2>%a@,(@[<hov 0>%a@]);@]"
                 expr (15, e1)
@@ -218,9 +240,9 @@ and print_stmt_for p s =
   | Sskip ->
       fprintf p "(void)0"
   | Sassign(e1, e2) ->
-      fprintf p "%a = %a" print_expr e1 print_expr e2
+      fprintf p "%a = (%s)(%a)" print_expr e1 (name_type (typeof e1)) print_expr e2
   | Sset(id, e2) ->
-      fprintf p "%s = %a" (temp_name id) print_expr e2
+      fprintf p "%s = (%s)(%a)" (temp_name id) (cast_to_temp id e2) print_expr e2
   | Ssequence(Sskip, s2) ->
       print_stmt_for p s2
   | Ssequence(s1, s2) ->
@@ -257,6 +279,9 @@ type clight_version = Clight1 | Clight2
 let name_param = function Clight1 -> extern_atom | Clight2 -> temp_name
 
 let print_function ver p id f =
+  Hashtbl.clear temp_types;
+  List.iter (fun (id, ty) -> Hashtbl.replace temp_types id ty) f.fn_params;
+  List.iter (fun (id, ty) -> Hashtbl.replace temp_types id ty) f.fn_temps;
   fprintf p "%s@ "
             (name_cdecl (name_function_parameters (name_param ver)
                                  (extern_atom id) f.fn_params f.fn_callconv)
