@@ -17,6 +17,12 @@ _build/
 _RocqProject
 _CoqProject
 
+# Generated files
+/sort.c
+/sort-char.c
+/sort-char-array.c
+*.out
+
 # OCaml / editor tooling
 .merlin
 *.install
