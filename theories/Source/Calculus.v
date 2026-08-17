@@ -171,4 +171,43 @@ Section EvalReg.
   | wf_env_cons: forall x v σ,
       wf_value v -> wf_env σ -> wf_env (ECons x v σ).
 
+  Lemma lookup_wf: forall σ x v,
+      wf_env σ -> lookup σ x = Some v -> wf_value v.
+  Proof.
+    induction σ as [|y w σ' IH]; intros x v Hwf Hlk; simpl in Hlk; [discriminate|].
+    inversion Hwf; subst.
+    destruct (_ =? _)%string; [inversion Hlk; subst; assumption | eauto].
+  Qed.
+
+  Lemma wf_extend_env_list: forall xs vs σ,
+      wf_env σ -> Forall wf_value vs -> wf_env (extend_env_list σ xs vs).
+  Proof.
+    induction xs as [|x xs' IH]; intros vs σ Hσ Hvs; simpl; [assumption|].
+    destruct vs as [|v vs']; [assumption|].
+    inversion Hvs; subst. constructor; auto.
+  Qed.
+
+  Lemma wf_app: forall (vs ws: list value),
+      Forall wf_value vs -> Forall wf_value ws -> Forall wf_value (vs ++ ws).
+  Proof. intros vs ws Hv Hw. induction Hv; simpl; auto. Qed.
+
+  Lemma eval_wf: forall Φ,
+    (forall σ e v, eval Φ σ e v -> wf_env σ -> wf_value v) /\
+    (forall σ es vs, eval_args Φ σ es vs -> wf_env σ -> Forall wf_value vs).
+  Proof.
+    intros Φ. apply (eval_mut Φ); intros;
+      repeat match goal with
+             | H: wf_env ?s -> wf_value _, H2: wf_env ?s |- _ =>
+                 let Hw := fresh in
+                 pose proof (H H2) as Hw; clear H;
+                 match type of Hw with
+                 | wf_value (VConstr _ _ _) => inversion Hw; subst
+                 | wf_value (VThunk _ _) => inversion Hw; subst
+                 | _ => idtac
+                 end
+             end;
+      eauto 10 using lookup_wf, wf_env_cons, wf_extend_env_list, wf_env_nil, wf_app,
+                     wf_value_constr, wf_value_thunk.
+  Qed.
+
 End EvalReg.

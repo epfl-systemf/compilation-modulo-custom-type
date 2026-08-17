@@ -129,13 +129,109 @@ Fixpoint bind_temps (bs: list var) {struct bs}: mon (list (var * ident)) :=
   | x :: r => i <- gensym tvalp ;; rest <- bind_temps r ;; ret ((x, i) :: rest)
   end.
 
+Definition res_get {A} {g: generator} (r: result A g): option (A * generator) :=
+  match r with Res a g' _ => Some (a, g') | Err _ => None end.
+
+Definition mon_ok {A} {g: generator} (r: result A g) (a: A) (g': generator): Prop :=
+  exists i, r = Res a g' i.
+
+Lemma mon_ok_incr: forall {A} {g} (r: result A g) a g',
+    mon_ok r a g' -> Coqlib.Ple (gen_next g) (gen_next g').
+Proof.
+  now intros * [? _].
+Qed.
+
+Lemma bind_inv:
+  forall {A B} (mm: mon A) (ff: A -> mon B) gg r gg',
+    mon_ok (bind mm ff gg) r gg' ->
+    exists a g1, mon_ok (mm gg) a g1 /\ mon_ok (ff a g1) r gg'.
+Proof.
+  intros * [? H]. unfold bind in H.
+  destruct (mm _); try discriminate.
+  destruct (ff _ _) eqn:?; try discriminate.
+  Coqlib.inv H. eexists; eexists; unfold mon_ok; split; eauto.
+Qed.
+
+Lemma gensym_inv: forall ty g a g',
+    mon_ok (gensym ty g) a g' ->
+    a = gen_next g /\
+      g' = mkgenerator (Pos.succ (gen_next g)) ((gen_next g, ty) :: gen_trail g).
+Proof.
+  intros * [? H]. unfold gensym in H. Coqlib.inv H. auto.
+Qed.
+
+Lemma ret_inv: forall {A} (x: A) g a g',
+    mon_ok (ret x g) a g' -> a = x /\ g' = g.
+Proof.
+  intros * [? H]. unfold ret in H. Coqlib.inv H. auto.
+Qed.
+
+Lemma new_ident_inv: forall g a g',
+    mon_ok (new_ident g) a g' ->
+    a = gen_next g /\ g' = mkgenerator (Pos.succ (gen_next g)) (gen_trail g).
+Proof.
+  intros * [? H]. unfold new_ident in H. Coqlib.inv H. auto.
+Qed.
+
+Ltac mokret H :=
+  let iz := fresh "iz" in destruct H as [iz H];
+                          apply (f_equal res_get) in H; cbn in H; injection H; clear H; intros; subst.
+
+Ltac monadInv H :=
+  cbv beta iota in H;
+  match type of H with
+  | mon_ok (fail _ _) _ _ =>
+      let iz := fresh "iz" in destruct H as [iz H]; unfold fail in H; discriminate
+  | mon_ok (ret _ _) _ _ => mokret H
+  | mon_ok (gensym _ _) _ _ => mokret H
+  | mon_ok (bind _ _ _) _ _ =>
+      let v := fresh "v" in
+      let gg := fresh "g" in
+      let E := fresh "EQ" in
+      apply bind_inv in H; destruct H as [v [gg [E H]]];
+      try (match type of v with
+           | (_ * _)%type => let a := fresh "a" in let b := fresh "b" in destruct v as [a b]
+           end);
+      cbv beta iota in H
+  | _ => idtac
+  end.
+
+Lemma bind_params_struct: forall xs g params rho g',
+    mon_ok (bind_params_aux xs g) (params, rho) g' ->
+    map fst rho = map fst xs /\
+      map fst params = map snd rho /\
+      (forall i, In i (map fst params) -> Coqlib.Ple (gen_next g) i /\ Coqlib.Plt i (gen_next g')) /\
+      Coqlib.Ple (gen_next g) (gen_next g').
+Proof.
+  induction xs as [|[x ot] rest IH]; intros g params rho g' H.
+  - apply ret_inv in H as [A ?]. Coqlib.inv A.
+    repeat match goal with |- _ /\ _ => split end; eauto.
+    intros; Coqlib.inv H.
+    eapply Coqlib.Ple_refl.
+  - simpl in H.
+    monadInv H; monadInv H. monadInv H.
+    apply new_ident_inv in EQ as [? ?].
+    subst.
+    Coqlib.exploit IH; eauto. intros (? & ? &? & ?). simpl in *.
+    repeat match goal with |- _ /\ _ => split end;
+      eauto using Coqlib.Ple_refl, Coqlib.Ple_trans, Coqlib.Ple_succ; try congruence.
+    intros i Hi. destruct Hi as [Hi|Hi]; auto.
+    + subst i; split; [apply Coqlib.Ple_refl |].
+      eapply Coqlib.Plt_Ple_trans; eauto using Coqlib.Plt_succ.
+    + Coqlib.exploit H1; eauto.
+      intros []; split; eauto.
+      eapply Coqlib.Ple_trans; eauto using Coqlib.Ple_succ.
+Qed.
+
 Section Lowering.
 
   Variable reg: type_registry.
   Variable fenv: var -> option ident.
   Variable first_temp: positive.
 
+  (* Custom constructor implementation *)
   Definition constr_impl := list expr -> mon (statement * expr).
+  (* Custom pattern-matching eliminator implementation*)
   Definition elim_impl := expr ->
                           list (cname * list (var * ident) * (statement * expr)) ->
                           (statement * expr) ->
@@ -143,6 +239,7 @@ Section Lowering.
   Variable user_constr_impl: typename -> cname -> constr_impl.
   Variable user_elim_impl: typename -> elim_impl.
 
+  (* Custom function implementations (replacing the body without inlining) *)
   Definition custom_impl := venv -> mon (statement * expr).
   Variable custom_funs: list (var * custom_impl).
 
@@ -242,14 +339,15 @@ Section Lowering.
 
   Open Scope error_monad_scope.
 
-  Fixpoint lower_fundefs (Phi: fundefs)
-    : res (list (ident * globdef fundef type)) :=
+  Fixpoint lower_fundefs (Phi: fundefs): res (list (ident * globdef fundef type)) :=
     match Phi with
     | [] => OK []
     | fd :: rest =>
         let '(f, _, _, _) := fd in
         match fenv f with
         | Some fid =>
+            (* If we have a custom implementation for [f], we use it;
+               otherwise, we compile its body normally *)
             match find (fun '(id, _) => String.eqb id f) custom_funs with
             | Some (_, genfunc) =>
                 do func <- lower_fundef (fun rho _ => genfunc rho) fd;

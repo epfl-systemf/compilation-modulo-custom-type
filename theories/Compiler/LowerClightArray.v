@@ -41,7 +41,7 @@ Definition ccuci (reg: S.type_registry) (t: S.typename) (c: S.cname) : constr_im
                  (Ssequence (Sset hp he)
                  (Ssequence (Sset lp (ArrayCopy.aslot tp (cl 1)))
                  (Ssequence (Sset wc (Ebinop Omul (cl 2)
-                                        (Ebinop Oadd (Etempvar lp tulong) (cl 1) tulong) tulong))
+                                (Ebinop Oadd (Etempvar lp tulong) (cl 1) tulong) tulong))
                  (Ssequence
                     (Scall (Some np) (Evar _malloc ty_malloc)
                        [Ebinop Omul (cl 16) (Ebinop Oadd (Etempvar lp tulong) (cl 2) tulong) tulong])
@@ -128,74 +128,99 @@ Section ArrayBackend.
     | _ => None
     end.
 
-  Definition cdec (v: S.value) : bool :=
-    match v with
-    | S.VConstr t _ _ =>
-        (String.eqb t "Bool" || String.eqb t "Char" || String.eqb t "List")%bool
-    | _ => false
-    end.
+  Notation slot_at := (LowerClightDefault.slot_at).
 
-  Inductive arel (m: mem): S.value -> val -> Prop :=
-  | arel_bool: forall c, (c = "False" \/ c = "True") ->
-      arel m (S.VConstr "Bool" c []) (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c))))
-  | arel_char: forall bs, Forall is_boolv bs -> (length bs <= 64)%nat ->
-      arel m (S.VConstr "Char" "MkChar" bs) (Vlong (Int64.repr (packbits bs)))
-  | arel_cur: forall v b q es xs,
-      list_elems v = Some es ->
-      (0 <= q)%Z ->
-      (q + 16 * (Z.of_nat (length es) + 1) <= Ptrofs.max_unsigned)%Z ->
-      caelems m b q es xs ->
-      arel m v (Vptr b (Ptrofs.repr q))
-  with caelems (m: mem): block -> Z -> list S.value -> list val -> Prop :=
-  | cae_nil: forall b q,
+  Definition array_inv (m: mem) (v: S.value) (x: val): Prop :=
+    exists b q es,
+      list_elems v = Some es /\
+      x = Vptr b (Ptrofs.repr q) /\
+      (0 <= q)%Z /\
+      (q + 16 * (Z.of_nat (Datatypes.length es) + 1) <= Ptrofs.max_unsigned)%Z /\
+      Mem.load Mptr m b (q + 16 * Z.of_nat (Datatypes.length es))
+        = Some (Vlong (Int64.repr 0)) /\
+      (forall k, (k <= Datatypes.length es)%nat ->
+         Mem.load Mint64 m b (q + 16 * Z.of_nat k + 8)
+         = Some (Vlong (Int64.repr (Z.of_nat (Datatypes.length es - k))))) /\
+      (forall j, (0 <= j < 2 * (Z.of_nat (Datatypes.length es) + 1))%Z ->
+         exists w, Mem.load Mptr m b (q + 8 * j) = Some w /\ val_casted w tvalp).
+
+  Lemma array_inv_incr: forall m v x,
+      array_inv m v x -> forall m', mem_incr m m' -> array_inv m' v x.
+  Proof.
+    intros m v x (b & q & es & Hle & -> & Hq0 & Hfit & Hterm & Hlen & Hwds) m' Hincr.
+    exists b, q, es.
+    split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|]. split; [exact Hfit|].
+    split; [apply Hincr; exact Hterm|].
+    split; [intros k Hk; apply Hincr; apply Hlen; exact Hk|].
+    intros j Hj. destruct (Hwds j Hj) as (w & Hw & Hwc).
+    exists w. split; [apply Hincr; exact Hw | exact Hwc].
+  Qed.
+
+  Variable uei_top: S.typename -> elim_impl.
+  Hypothesis uei_top_bool: uei_top "Bool" = LowerClightChar.cuei reg "Bool".
+  Hypothesis uei_top_char: uei_top "Char" = LowerClightChar.cuei reg "Char".
+  Hypothesis uei_top_list: uei_top "List" = ccuei reg "List".
+  Hypothesis uei_top_default:
+    forall t, t <> "Bool" -> t <> "Char" -> t <> "List" ->
+              uei_top t = LowerClightDefault.uei reg t.
+
+  Variable inv_top: mem -> S.value -> val -> Prop.
+  Hypothesis inv_top_bool: forall m c vs x,
+      inv_top m (S.VConstr "Bool" c vs) x
+      <-> x = Vlong (Int64.repr (LowerClightChar.boolval reg (S.VConstr "Bool" c vs))).
+  Hypothesis inv_top_char: forall m c vs x,
+      inv_top m (S.VConstr "Char" c vs) x
+      <-> x = Vlong (Int64.repr (LowerClightChar.charval reg (S.VConstr "Char" c vs))).
+  Hypothesis inv_top_list: forall m c vs x,
+      inv_top m (S.VConstr "List" c vs) x <-> array_inv m (S.VConstr "List" c vs) x.
+  Hypothesis inv_top_default:
+    forall m t c vs x, t <> "Bool" -> t <> "Char" -> t <> "List" ->
+      LowerClightDefault.boxed_inv reg m (S.VConstr t c vs) x ->
+      inv_top m (S.VConstr t c vs) x.
+
+  Notation grel := (LowerClightCorrect.val_rel reg ge uei_top inv_top).
+
+  Inductive caelems (m: mem) (b: block): Z -> list S.value -> list val -> Prop :=
+  | cae_nil: forall q,
       Mem.load Mptr m b q = Some (Vlong (Int64.repr 0)) ->
       Mem.load Mint64 m b (q + 8) = Some (Vlong (Int64.repr 0)) ->
       caelems m b q [] []
-  | cae_cons: forall b q e es x xs,
+  | cae_cons: forall q e es x xs,
       Mem.load Mptr m b q = Some x ->
-      Mem.load Mint64 m b (q + 8) = Some (Vlong (Int64.repr (Z.of_nat (S (length es))))) ->
-      arel m e x ->
+      Mem.load Mint64 m b (q + 8)
+        = Some (Vlong (Int64.repr (Z.of_nat (S (Datatypes.length es))))) ->
+      grel m e x ->
       caelems m b (q + 16) es xs ->
       caelems m b q (e :: es) (x :: xs).
 
-  Scheme arel_mind := Minimality for arel Sort Prop
-    with caelems_mind := Minimality for caelems Sort Prop.
-  Combined Scheme arel_mut from arel_mind, caelems_mind.
-
-  Lemma arel_incr_mut: forall m,
-    (forall v x, arel m v x -> forall m', mem_incr m m' -> arel m' v x) /\
-    (forall b q es xs, caelems m b q es xs -> forall m', mem_incr m m' -> caelems m' b q es xs).
+  Lemma caelems_incr: forall m b q es xs,
+      caelems m b q es xs -> forall m', mem_incr m m' -> caelems m' b q es xs.
   Proof.
-    intros m. apply arel_mut.
-    - intros c Hc m' Hincr. apply arel_bool; exact Hc.
-    - intros bs Hbs Hlen m' Hincr. apply arel_char; assumption.
-    - intros v b q es xs Hle Hq0 Hfit Hae IH m' Hincr.
-      eapply arel_cur; [exact Hle | exact Hq0 | exact Hfit | apply IH; exact Hincr].
-    - intros b q Hd Hl m' Hincr. apply cae_nil; apply Hincr; assumption.
-    - intros b q e es x xs Hld Hln Hare IHa Hae IHae m' Hincr.
-      eapply cae_cons; [apply Hincr; exact Hld | apply Hincr; exact Hln
-        | apply IHa; exact Hincr | apply IHae; exact Hincr].
+    induction 1; intros m' Hincr.
+    - apply cae_nil; apply Hincr; assumption.
+    - eapply cae_cons.
+      + apply Hincr; eassumption.
+      + apply Hincr; eassumption.
+      + eapply LowerClightCorrect.val_rel_incr; eassumption.
+      + auto.
   Qed.
 
-  Lemma arel_incr: forall m v x, arel m v x -> forall m', mem_incr m m' -> arel m' v x.
-  Proof. intros m. exact (proj1 (arel_incr_mut m)). Qed.
+  Definition list_at (m: mem) (v: S.value) (x: val): Prop :=
+    exists b q es xs,
+      list_elems v = Some es /\
+      x = Vptr b (Ptrofs.repr q) /\
+      (0 <= q)%Z /\
+      (q + 16 * (Z.of_nat (Datatypes.length es) + 1) <= Ptrofs.max_unsigned)%Z /\
+      caelems m b q es xs.
 
-  Lemma arel_casted: forall m v x, arel m v x -> val_casted x tvalp.
+  Lemma list_at_incr: forall m v x,
+      list_at m v x -> forall m', mem_incr m m' -> list_at m' v x.
   Proof.
-    intros m v x H. inversion H; subst.
-    - apply val_casted_long_ptr; exact Hptr64.
-    - apply val_casted_long_ptr; exact Hptr64.
-    - apply val_casted_ptr_ptr.
+    intros m v x (b & q & es & xs & Hle & -> & Hq0 & Hfit & Hae) m' Hincr.
+    exists b, q, es, xs.
+    split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|]. split; [exact Hfit|].
+    eapply caelems_incr; eassumption.
   Qed.
-
-  Notation cval_rel := (LowerClightDefault.val_rel reg cdec arel).
-
-  Lemma cval_rel_incr: forall m ty v x,
-      cval_rel m ty v x -> forall m', mem_incr m m' -> cval_rel m' ty v x.
-  Proof. exact (LowerClightDefault.val_rel_incr reg cdec arel arel_incr). Qed.
-
-  Lemma cval_rel_casted: forall m ty v x, cval_rel m ty v x -> val_casted x ty.
-  Proof. exact (LowerClightDefault.val_rel_casted reg cdec arel arel_casted). Qed.
 
   Lemma exec_malloc_n: forall le m r se nbytes,
       eval_expr ge empty_env le m se (Vlong (Int64.repr nbytes)) ->
@@ -382,45 +407,18 @@ Section ArrayBackend.
     - injection E as Et Eat. right; split; symmetry; assumption.
   Qed.
 
-  Lemma arel_list_cur: forall m v x,
-      S.value_has_type v "List" -> cval_rel m tvalp v x ->
-      exists b q es xs, x = Vptr b (Ptrofs.repr q) /\ list_elems v = Some es /\
-        (0 <= q)%Z /\ (q + 16 * (Z.of_nat (Datatypes.length es) + 1) <= Ptrofs.max_unsigned)%Z /\
-        caelems m b q es xs.
-  Proof.
-    intros m v x Hvt Hvr. inversion Hvt; subst.
-    inversion Hvr; subst.
-    - match goal with H: arel _ _ _ |- _ => rename H into Har end.
-      inversion Har; subst. eauto 12.
-    - match goal with H: cdec _ = false |- _ => simpl in H; discriminate H end.
-  Qed.
-
-  Lemma arel_value_arel: forall m ty v x,
-      cdec v = true -> cval_rel m ty v x -> arel m v x.
-  Proof.
-    intros m ty v x Hd Hvr. inversion Hvr; subst; [assumption|].
-    match goal with H: cdec _ = false |- _ => rewrite Hd in H; discriminate end.
-  Qed.
-
-  Lemma clist_scrut: forall m c vs vk,
-      cval_rel m tvalp (S.VConstr "List" c vs) vk ->
+  Lemma wf_list_shape: forall c vs,
+      S.wf_value reg (S.VConstr "List" c vs) ->
       (c = "Nil" /\ vs = []) \/ (exists h t, c = "Cons" /\ vs = [h; t]).
   Proof.
-    intros m c vs vk Hvr.
-    assert (Har: arel m (S.VConstr "List" c vs) vk)
-      by (eapply arel_value_arel; [reflexivity | exact Hvr]).
-    inversion Har; subst.
-    match goal with H: list_elems _ = Some _ |- _ => rename H into Hle end.
-    simpl in Hle.
-    destruct (String.eqb c "Nil") eqn:EN.
-    - apply String.eqb_eq in EN; subst c.
-      destruct vs as [|? [|? ?]]; try discriminate.
-      left; split; reflexivity.
-    - destruct (String.eqb c "Cons") eqn:EC.
-      + apply String.eqb_eq in EC; subst c.
-        destruct vs as [|h [|t [|? ?]]]; try discriminate.
-        right; exists h, t; split; reflexivity.
-      + discriminate.
+    intros c vs Hwf.
+    inversion Hwf as [t0 c0 args ats Hhc Hwt Hwfargs | ]; subst.
+    destruct (list_ctor c ats Hhc) as [[Hc Hat] | [Hc Hat]]; subst c ats.
+    - inversion Hwt; subst. left; split; reflexivity.
+    - inversion Hwt as [|v1 ty1 vs1 tys1 Hv1 Hwt1]; subst.
+      inversion Hwt1 as [|v2 ty2 vs2 tys2 Hv2 Hwt2]; subst.
+      inversion Hwt2; subst.
+      right. exists v1, v2. split; reflexivity.
   Qed.
 
   Lemma caelems_len: forall m b q es xs,
@@ -430,13 +428,11 @@ Section ArrayBackend.
         = Some (Vlong (Int64.repr (Z.of_nat (Datatypes.length es - i)))).
   Proof.
     intros m b q es xs Hae.
-    induction Hae as [b0 q0 Hd Hl | b0 q0 e es0 x xs0 Hld Hln Har Hae IH]; intros i Hi.
+    induction Hae as [q0 Hd Hl | q0 e es0 x xs0 Hld Hln Har Hae IH]; intros i Hi.
     - simpl in Hi. assert (i = 0)%nat by lia; subst i.
-      replace (q0 + 16 * Z.of_nat 0 + 8)%Z with (q0 + 8)%Z by lia.
-      exact Hl.
+      replace (q0 + 16 * Z.of_nat 0 + 8)%Z with (q0 + 8)%Z by lia. exact Hl.
     - destruct i as [|i'].
-      + replace (q0 + 16 * Z.of_nat 0 + 8)%Z with (q0 + 8)%Z by lia.
-        exact Hln.
+      + replace (q0 + 16 * Z.of_nat 0 + 8)%Z with (q0 + 8)%Z by lia. exact Hln.
       + replace (q0 + 16 * Z.of_nat (S i') + 8)%Z with (q0 + 16 + 16 * Z.of_nat i' + 8)%Z
           by (rewrite Nat2Z.inj_succ; lia).
         simpl in Hi |- *. apply IH. lia.
@@ -448,7 +444,8 @@ Section ArrayBackend.
       (forall i, (i <= Datatypes.length es)%nat ->
           Mem.load Mptr m' nb (nq + 16 * Z.of_nat i) = Mem.load Mptr m tb (tq + 16 * Z.of_nat i)) ->
       (forall i, (i <= Datatypes.length es)%nat ->
-          Mem.load Mint64 m' nb (nq + 16 * Z.of_nat i + 8) = Mem.load Mint64 m tb (tq + 16 * Z.of_nat i + 8)) ->
+          Mem.load Mint64 m' nb (nq + 16 * Z.of_nat i + 8)
+          = Mem.load Mint64 m tb (tq + 16 * Z.of_nat i + 8)) ->
       caelems m' nb nq es xs.
   Proof.
     induction es as [|e es IH]; intros xs m m' tb nb tq nq Hae Hincr Hd Hl.
@@ -461,7 +458,7 @@ Section ArrayBackend.
         rewrite (Hl 0%nat ltac:(simpl; lia)).
         replace (tq + 16 * Z.of_nat 0 + 8)%Z with (tq + 8)%Z by lia.
         match goal with H: Mem.load Mint64 m tb (tq + 8) = _ |- _ => exact H end.
-    - inversion Hae as [|b0 q0 e0 es0 x0 xs0 Hld Hln Har Hae']; subst.
+    - inversion Hae as [|q0 e0 es0 x0 xs0 Hld Hln Har Hae']; subst.
       eapply cae_cons.
       + replace nq with (nq + 16 * Z.of_nat 0)%Z by lia.
         rewrite (Hd 0%nat ltac:(simpl; lia)).
@@ -469,7 +466,7 @@ Section ArrayBackend.
       + replace (nq + 8)%Z with (nq + 16 * Z.of_nat 0 + 8)%Z by lia.
         rewrite (Hl 0%nat ltac:(simpl; lia)).
         replace (tq + 16 * Z.of_nat 0 + 8)%Z with (tq + 8)%Z by lia. exact Hln.
-      + eapply arel_incr; [exact Har | exact Hincr].
+      + eapply LowerClightCorrect.val_rel_incr; [exact Har | exact Hincr].
       + eapply (IH xs0 m m' tb nb (tq + 16)%Z (nq + 16)%Z Hae' Hincr).
         * intros i Hi.
           replace (nq + 16 + 16 * Z.of_nat i)%Z with (nq + 16 * Z.of_nat (S i))%Z
@@ -492,7 +489,7 @@ Section ArrayBackend.
   Proof.
     assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
     intros m b q es xs Hae.
-    induction Hae as [b0 q0 Hd Hl | b0 q0 e es0 x xs0 Hd Hln Har Hae IH]; intros j Hj.
+    induction Hae as [q0 Hd Hl | q0 e es0 x xs0 Hd Hln Har Hae IH]; intros j Hj.
     - simpl in Hj.
       assert (Hj01: (j = 0 \/ j = 1)%Z) by lia; destruct Hj01 as [ -> | -> ].
       + exists (Vlong (Int64.repr 0)). replace (q0 + 8 * 0)%Z with q0 by lia.
@@ -502,15 +499,64 @@ Section ArrayBackend.
     - destruct (Z.lt_ge_cases j 2) as [Hj2|Hj2].
       + assert (Hj01: (j = 0 \/ j = 1)%Z) by lia; destruct Hj01 as [ -> | -> ].
         * exists x. replace (q0 + 8 * 0)%Z with q0 by lia.
-          split; [exact Hd | eapply arel_casted; exact Har].
+          split; [exact Hd | eapply LowerClightCorrect.val_rel_casted; exact Har].
         * exists (Vlong (Int64.repr (Z.of_nat (S (Datatypes.length es0))))).
           replace (q0 + 8 * 1)%Z with (q0 + 8)%Z by lia. rewrite HMint.
           split; [exact Hln | apply val_casted_long_ptr; exact Hptr64].
       + destruct (IH (j - 2)%Z
-          ltac:(change (Datatypes.length (e :: es0)) with (S (Datatypes.length es0)) in Hj; lia))
+          ltac:(change (Datatypes.length (e :: es0)) with (S (Datatypes.length es0)) in Hj;
+                rewrite Nat2Z.inj_succ in Hj; lia))
           as [v [Hlv Hvc]].
         exists v. replace (q0 + 8 * j)%Z with (q0 + 16 + 8 * (j - 2))%Z by lia.
         split; [exact Hlv | exact Hvc].
+  Qed.
+
+  Lemma caelems_term: forall m b q es xs,
+      caelems m b q es xs ->
+      Mem.load Mptr m b (q + 16 * Z.of_nat (Datatypes.length es)) = Some (Vlong (Int64.repr 0)).
+  Proof.
+    induction 1 as [q0 Hd Hl | q0 e es0 x xs0 Hd Hln Har Hae IH].
+    - replace (q0 + 16 * Z.of_nat (Datatypes.length (@nil S.value)))%Z with q0
+        by (simpl; lia). exact Hd.
+    - replace (q0 + 16 * Z.of_nat (Datatypes.length (e :: es0)))%Z
+        with (q0 + 16 + 16 * Z.of_nat (Datatypes.length es0))%Z
+        by (change (Datatypes.length (e :: es0)) with (S (Datatypes.length es0));
+            rewrite Nat2Z.inj_succ; lia).
+      exact IH.
+  Qed.
+
+  Lemma list_elems_inv: forall v es,
+      list_elems v = Some es ->
+      (v = S.VConstr "List" "Nil" [] /\ es = []) \/
+      (exists h t es', v = S.VConstr "List" "Cons" [h; t] /\ es = h :: es' /\
+                       list_elems t = Some es').
+  Proof.
+    intros v es H. destruct v as [t c args|]; simpl in H; [|discriminate].
+    destruct (String.eqb t "List") eqn:Et; [|discriminate].
+    apply String.eqb_eq in Et; subst t.
+    destruct (String.eqb c "Nil") eqn:Ec.
+    - apply String.eqb_eq in Ec; subst c.
+      destruct args as [|a args']; [|discriminate].
+      injection H as H; subst es. left; split; reflexivity.
+    - destruct (String.eqb c "Cons") eqn:Ec2; [|discriminate].
+      apply String.eqb_eq in Ec2; subst c.
+      destruct args as [|h [|t' [|? ?]]]; try discriminate.
+      destruct (list_elems t') as [es'|] eqn:Et'; [|discriminate].
+      injection H as H; subst es.
+      right. exists h, t', es'.
+      split; [reflexivity | split; [reflexivity | exact Et']].
+  Qed.
+
+  Lemma list_at_array_inv: forall m v x,
+      list_at m v x -> array_inv m v x.
+  Proof.
+    intros m v x (b & q & es & xs & Hle & -> & Hq0 & Hfit & Hae).
+    exists b, q, es.
+    split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|]. split; [exact Hfit|].
+    split; [exact (caelems_term m b q es xs Hae)|].
+    split.
+    - intros k Hk. exact (caelems_len m b q es xs Hae k Hk).
+    - intros j Hj. exact (caelems_words m b q es xs Hae j Hj).
   Qed.
 
   Definition array_alloc_ok (t: S.typename) (c: S.cname) (vs: list S.value) : Prop :=
@@ -524,7 +570,7 @@ Section ArrayBackend.
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
         mem_incr m m' /\
         eval_expr ge empty_env le' m' re x /\
-        cval_rel m' tvalp (S.VConstr "List" "Nil" []) x /\
+        list_at m' (S.VConstr "List" "Nil" []) x /\
         Ple (gen_next g) (gen_next g') /\
         (forall j, Plt j (gen_next g) -> le' ! j = le ! j) /\
         (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
@@ -575,10 +621,11 @@ Section ArrayBackend.
       rewrite (Hpres0 ch bb o (or_introl Hbb)). apply Hincr1; exact Hl. }
     split; [apply eval_Etempvar; exact Hp1|].
     split.
-    { eapply LowerClightDefault.vr_leaf; [reflexivity|].
-      eapply (arel_cur m3 _ nb 0); [reflexivity | lia | simpl; lia |].
+    { exists nb, 0%Z, (@nil S.value), (@nil val).
+      split; [reflexivity|]. split; [reflexivity|]. split; [lia|]. split; [simpl; lia|].
       apply cae_nil.
-      - erewrite Hpres1; [exact Hld0 | right; left; rewrite Hsz; simpl; lia].
+      - replace (0 + 0)%Z with 0%Z by lia.
+        erewrite Hpres1; [exact Hld0 | right; left; rewrite Hsz; simpl; lia].
       - rewrite <- HMint. replace (0 + 8)%Z with 8%Z by lia. exact Hld1. }
     split; [apply Ple_succ|].
     split; [intros j Hj; unfold le1; rewrite PTree.gso; [reflexivity | unfold Plt in Hj; lia]|].
@@ -594,8 +641,8 @@ Section ArrayBackend.
       typeof te = tvalp ->
       (forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) -> mem_incr m m2 ->
           eval_expr ge empty_env le2 m2 te tx) ->
-      cval_rel m tvalp hv hx ->
-      cval_rel m tvalp tv tx ->
+      grel m hv hx ->
+      list_at m tv tx ->
       S.value_has_type hv "Char" ->
       S.value_has_type tv "List" ->
       array_alloc_ok "List" "Cons" [hv; tv] ->
@@ -603,7 +650,7 @@ Section ArrayBackend.
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
         mem_incr m m' /\
         eval_expr ge empty_env le' m' re x /\
-        cval_rel m' tvalp (S.VConstr "List" "Cons" [hv; tv]) x /\
+        list_at m' (S.VConstr "List" "Cons" [hv; tv]) x /\
         Ple (gen_next g) (gen_next g') /\
         (forall j, Plt j (gen_next g) -> le' ! j = le ! j) /\
         (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
@@ -613,11 +660,10 @@ Section ArrayBackend.
     assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hszc: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
-    destruct (arel_list_cur m tv tx Htvt Htvr) as (tb & tq & es_t & xs_t & Htx & Hlit & Htq0 & Htfit & Haetb).
+    destruct Htvr as (tb & tq & es_t & xs_t & Hlit & Htx & Htq0 & Htfit & Haetb).
     rewrite Htx in *.
-    assert (Hdh: cdec hv = true) by (inversion Hhvt; subst; reflexivity).
-    assert (Harhv: arel m hv hx) by (eapply arel_value_arel; [exact Hdh | exact Hhvr]).
-    assert (Hhxcast: val_casted hx tvalp) by (eapply arel_casted; exact Harhv).
+    assert (Hhxcast: val_casted hx tvalp)
+      by (eapply LowerClightCorrect.val_rel_casted; exact Hhvr).
     set (Lt := Datatypes.length es_t) in *.
     assert (Hes: list_elems (S.VConstr "List" "Cons" [hv; tv]) = Some (hv :: es_t))
       by (simpl; rewrite Hlit; reflexivity).
@@ -844,14 +890,15 @@ Section ArrayBackend.
       rewrite PTree.gso by (unfold Plt, Ple in *; lia).
       rewrite PTree.gso by (unfold Plt, Ple in *; lia). exact Hle5np. }
     split.
-    { eapply LowerClightDefault.vr_leaf; [reflexivity|].
-      eapply (arel_cur m4 _ nb 0);
-        [exact Hes | lia
-        | change (Datatypes.length (hv :: es_t)) with (S (Datatypes.length es_t)); fold Lt; fold L; lia |].
+    { exists nb, 0%Z, (hv :: es_t), (hx :: xs_t).
+      split; [exact Hes|]. split; [reflexivity|]. split; [lia|].
+      split;
+        [ change (Datatypes.length (hv :: es_t)) with (S (Datatypes.length es_t));
+          fold Lt; fold L; lia |].
       eapply cae_cons with (x := hx).
-      - exact Hhd.
+      - replace (0 + 0)%Z with 0%Z by lia. exact Hhd.
       - replace (0 + 8)%Z with 8%Z by lia. exact Hln.
-      - eapply arel_incr; [exact Harhv | exact Hincr_m4].
+      - eapply LowerClightCorrect.val_rel_incr; [exact Hhvr | exact Hincr_m4].
       - replace (0 + 16)%Z with 16%Z by lia.
         eapply (caelems_shift es_t xs_t m m4 tb nb tq 16 Haetb Hincr_m4).
         + intros i Hi. fold Lt in Hi. exact (proj1 (Hcopyld' i Hi)).
@@ -863,113 +910,6 @@ Section ArrayBackend.
       unfold le8, le7, le6, le5, le4, le3, le2, le1.
       repeat (rewrite PTree.gso by (unfold Plt, Ple in *; lia)). reflexivity. }
     exists np. split; [reflexivity | unfold Plt, Ple in *; lia].
-  Qed.
-
-  Lemma ccdec_bool: forall c vs, cdec (S.VConstr "Bool" c vs) = true.
-  Proof. reflexivity. Qed.
-
-  Lemma ccdec_char: forall c vs, cdec (S.VConstr "Char" c vs) = true.
-  Proof. reflexivity. Qed.
-
-  Lemma carel_bool_complete: forall m v,
-      is_boolv v -> arel m v (Vlong (Int64.repr (boolval v))).
-  Proof.
-    intros m v Hb. destruct Hb.
-    - apply arel_bool; left; reflexivity.
-    - apply arel_bool; right; reflexivity.
-  Qed.
-
-  Lemma carel_char_complete: forall m v,
-      LowerClightChar.is_charv v ->
-      arel m v (Vlong (Int64.repr (LowerClightChar.charval reg v))).
-  Proof.
-    intros m v [bs [Heq [Hbs Hlen]]]. subst v.
-    apply arel_char; assumption.
-  Qed.
-
-  Lemma carel_bool_sound: forall m c vs x,
-      arel m (S.VConstr "Bool" c vs) x ->
-      is_boolv (S.VConstr "Bool" c vs) /\
-      x = Vlong (Int64.repr (boolval (S.VConstr "Bool" c vs))).
-  Proof.
-    intros m c vs x Har. inversion Har; subst.
-    - split.
-      + match goal with H: (_ = "False" \/ _ = "True") |- _ => destruct H; subst; constructor end.
-      + reflexivity.
-    - match goal with H: list_elems _ = Some _ |- _ => simpl in H; discriminate H end.
-  Qed.
-
-  Lemma carel_char_sound: forall m c vs x,
-      arel m (S.VConstr "Char" c vs) x ->
-      LowerClightChar.is_charv (S.VConstr "Char" c vs) /\
-      x = Vlong (Int64.repr (LowerClightChar.charval reg (S.VConstr "Char" c vs))).
-  Proof.
-    intros m c vs x Har. inversion Har; subst.
-    - split.
-      + match goal with Hb: Forall is_boolv ?b, Hl: (length ?b <= 64)%nat |- _ =>
-          exists b; split; [reflexivity | split; [exact Hb | exact Hl]] end.
-      + reflexivity.
-    - match goal with H: list_elems _ = Some _ |- _ => simpl in H; discriminate H end.
-  Qed.
-
-  Lemma uci_correct:
-    forall t c exs g s re g',
-      mon_ok (ccuci reg t c exs g) (s, re) g' ->
-      (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
-      forall le m vs xs,
-        Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (cval_rel m tvalp) vs xs ->
-        forall argtypes,
-          S.has_constructor reg t c argtypes ->
-          Forall2 S.value_has_type vs argtypes ->
-          array_alloc_ok t c vs ->
-        exists le' m' x,
-          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
-          eval_expr ge empty_env le' m' re x /\
-          cval_rel m' tvalp (S.VConstr t c vs) x /\
-          Ple (gen_next g) (gen_next g') /\
-          (forall j, Plt j (gen_next g) -> le' ! j = le ! j) /\
-          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
-  Proof.
-    intros t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Halloc.
-    destruct (String.eqb t "List") eqn:EList.
-    - apply String.eqb_eq in EList; subst t.
-      destruct (list_ctor c argtypes Hhc) as [[Ec Eat]|[Ec Eat]]; subst c argtypes.
-      + inversion Hwt; subst. inversion Hvr; subst. inversion Hflds; subst.
-        exact (uci_nil_correct g s re g' le m Hmon).
-      + inversion Hwt as [|hv ? vs1 ? Hhvt Hwt2]; subst.
-        inversion Hwt2 as [|tv ? vs2 ? Htvt Hwt3]; subst.
-        inversion Hwt3; subst.
-        inversion Hvr as [|hv3 hx xs1 ? Hhvr Hvr2]; subst.
-        inversion Hvr2 as [|tv3 tx xs2 ? Htvr Hvr3]; subst.
-        inversion Hvr3; subst.
-        inversion Hflds as [|he hx2 es1 ? Hhe_ Hflds2]; subst.
-        inversion Hflds2 as [|te tx2 es2 ? Hte_ Hflds3]; subst.
-        inversion Hflds3; subst.
-        destruct Hhe_ as [Htyhe Hhe]. destruct Hte_ as [Htyte Hte].
-        exact (uci_cons_correct he te hv tv hx tx g s re g' le m Hmon
-                 Htyhe Hhe Htyte Hte Hhvr Htvr Hhvt Htvt Halloc).
-    - destruct (String.eqb t "Bool" || String.eqb t "Char")%bool eqn:EBC.
-      + unfold ccuci in Hmon. rewrite EBC in Hmon.
-        destruct (String.eqb t "Bool") eqn:EBool.
-        * apply String.eqb_eq in EBool; subst t.
-          exact (uci_bool reg ge Bool_reg Hbool_false Hbool_true cdec arel
-                   ccdec_bool carel_bool_complete c exs g s re g' Hmon Hsmall le m vs xs
-                   Hflds Hvr argtypes Hhc Hwt).
-        * destruct (String.eqb t "Char") eqn:EChar;
-            [|simpl in EBC; discriminate EBC].
-          apply String.eqb_eq in EChar; subst t.
-          exact (uci_char reg ge Char_reg Hbool_false Hbool_true cdec arel
-                   ccdec_bool ccdec_char carel_char_complete carel_bool_sound
-                   c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt).
-      + unfold ccuci in Hmon. rewrite EBC, EList in Hmon.
-        assert (Hleaf: cdec (S.VConstr t c vs) = false)
-          by (simpl; rewrite EBC, EList; reflexivity).
-        exact (LowerClightDefault.uci_correct reg ge Hptr64 cdec arel arel_incr arel_casted
-                 malloc_link t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr Hleaf).
   Qed.
 
   Lemma int64_eq_repr: forall a b,
@@ -1008,479 +948,639 @@ Section ArrayBackend.
     - destruct (Z.eqb N 0); reflexivity.
   Qed.
 
-  Lemma arel_cdec: forall m v x, arel m v x -> cdec v = true.
+  Lemma eval_aslot_inv: forall le m p b ob n w,
+      le ! p = Some (Vptr b ob) ->
+      (0 <= n <= Int64.max_unsigned)%Z ->
+      eval_expr ge empty_env le m (ArrayCopy.aslot p (cl n)) w ->
+      Mem.load Mptr m b (Ptrofs.unsigned (Ptrofs.add ob (Ptrofs.repr (8 * n)))) = Some w.
   Proof.
-    intros m v x H. inversion H; subst; try reflexivity.
-    match goal with Hl: list_elems ?vv = Some _ |- _ =>
-      destruct vv as [vt vc vargs|]; simpl in Hl; [|discriminate Hl];
-      destruct (String.eqb vt "List") eqn:E; [|discriminate Hl];
-      simpl; rewrite E; apply orb_true_r end.
+    intros le m p b ob n w Hp Hn Hev.
+    unfold ArrayCopy.aslot in Hev.
+    inversion Hev; subst;
+      match goal with
+      | Hlv: eval_lvalue _ _ _ _ (Ederef _ _) _ _ _, Hd: deref_loc _ _ _ _ _ _ |- _ =>
+          rename Hlv into HLV; rename Hd into Hderef
+      end.
+    inversion HLV; subst;
+      match goal with Hea: eval_expr _ _ _ _ (Ebinop _ _ _ _) _ |- _ => rename Hea into HEA end.
+    destruct (LowerClightCorrect.eval_binop_inv ge _ _ _ _ _ _ _ _ HEA)
+      as (u1 & u2 & Hu1 & Hu2 & Hsem).
+    apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hu1.
+    rewrite Hp in Hu1. injection Hu1 as Hu1. subst u1.
+    inversion Hu2; subst;
+      [| match goal with Hl: eval_lvalue _ _ _ _ _ _ _ _ |- _ => inversion Hl end].
+    change (typeof (Etempvar p (Tpointer tvalp noattr))) with (Tpointer tvalp noattr) in Hsem.
+    change (typeof (cl n)) with tulong in Hsem.
+    rewrite (ArrayCopy.sem_add_tvalp_repr ge Hptr64 m b ob n Hn) in Hsem.
+    injection Hsem as Hsem1 Hsem2. subst.
+    exact (LowerClightDefault.deref_tvalp_inv _ _ _ _ _ Hderef).
   Qed.
 
-  Lemma uei_cons_hit:
-    forall scrut_e lbrs sd def_e g sbody res_e g' le m hv tv vk v binds_c sb_c eb_c nbody pre post,
-      mon_ok (ccuei reg "List" scrut_e lbrs (sd, def_e) g) (sbody, res_e) g' ->
-      eval_expr ge empty_env le m scrut_e vk ->
-      cval_rel m tvalp (S.VConstr "List" "Cons" [hv; tv]) vk ->
-      lbrs = (pre ++ ("Cons", binds_c, (sb_c, eb_c)) :: post)%list ->
-      Forall (fun lb => tag reg "List" (fst (fst lb)) <> tag reg "List" "Cons") pre ->
-      Datatypes.length binds_c = 2%nat ->
-      NoDup (map snd binds_c) ->
-      (forall i, In i (map snd binds_c) -> Plt i (gen_next g)) ->
-      Ple nbody (gen_next g) ->
-      (forall le0 ws,
-          Forall2 (cval_rel m tvalp) [hv; tv] ws ->
-          Forall2 (fun b w => le0 ! (snd b) = Some w) binds_c ws ->
-          (forall j, ~ In j (map snd binds_c) -> Plt j (gen_next g) -> le0 ! j = le ! j) ->
-          exists le' m' x,
-            Clight2.exec_stmt ge empty_env le0 m sb_c E0 le' m' Out_normal /\
-            mem_incr m m' /\
-            eval_expr ge empty_env le' m' eb_c x /\
-            cval_rel m' tvalp v x /\
-            (forall j, Plt j nbody -> le' ! j = le0 ! j)) ->
-      exists le' m' x,
-        Clight2.exec_stmt ge empty_env le m sbody E0 le' m' Out_normal /\
-        mem_incr m m' /\
-        eval_expr ge empty_env le' m' res_e x /\
-        cval_rel m' tvalp v x /\
-        Ple (gen_next g) (gen_next g') /\
-        (forall j, ~ In j (map snd binds_c) -> Plt j nbody -> le' ! j = le ! j) /\
-        (exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+  Lemma list_at_grel: forall es m v x,
+      list_elems v = Some es -> list_at m v x -> grel m v x.
   Proof.
-    intros scrut_e lbrs sd def_e g sbody res_e g' le m hv tv vk v binds_c sb_c eb_c nbody pre post
-           Hmon Hevscrut Hvrk Hlbrs Hpredist Hlenb Hnd Hbndg Hnb Hbranch.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
-    pose proof (LowerClightChar.find_lbr_hit reg "List" lbrs pre post "Cons"
-                  binds_c (sb_c, eb_c) Hlbrs Hpredist) as Hfind.
-    destruct (arel_list_cur m (S.VConstr "List" "Cons" [hv; tv]) vk
-                ltac:(constructor) Hvrk) as (b & q & es & xs & Htx & Hlit & Hq0 & Hfit & Hcae).
-    subst vk.
-    simpl in Hlit.
-    destruct (list_elems tv) as [es_t|] eqn:Het; [|discriminate Hlit].
-    injection Hlit as Hes. subst es.
-    inversion Hcae as [|b0 q0 e0 es0 x0 xs0 Hhd Hlnq Harhe Hcaet]; subst.
-    rename x0 into hx. rename xs0 into xs_t.
-    simpl in Hfit.
-    assert (HNb: (0 <= Z.of_nat (S (Datatypes.length es_t)) <= Int64.max_unsigned)%Z)
-      by (split; [apply Nat2Z.is_nonneg | lia]).
-    destruct binds_c as [|[xh hid] [|[xt tid] [|? ?]]]; try (simpl in Hlenb; discriminate).
-    simpl in Hnd, Hbndg.
-    unfold ccuei in Hmon.
-    apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
-    apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
-    apply bind_inv in Hmon as [res [g3 [Eres Hmon]]]. apply gensym_inv in Eres as [Hres Hg3].
-    apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst sbody res_e.
-    subst sv lv res. subst g1 g2 g3.
-    rewrite ?gen_next_mk in Hg' |- *. rewrite Hfind in *.
-    assert (Hqub: (q + 8 <= Ptrofs.max_unsigned)%Z) by lia.
-    assert (Hq16: (q + 16 <= Ptrofs.max_unsigned)%Z) by (simpl in Hfit; lia).
-    set (N := gen_next g) in *.
-    set (le1 := PTree.set N (Vptr b (Ptrofs.repr q)) le) in *.
-    set (le2 := PTree.set (Pos.succ N) (Vlong (Int64.repr (Z.of_nat (S (Datatypes.length es_t))))) le1) in *.
-    assert (Hle1sv: le1 ! N = Some (Vptr b (Ptrofs.repr q))) by apply PTree.gss.
-    assert (Hle2sv: le2 ! N = Some (Vptr b (Ptrofs.repr q))).
-    { unfold le2. rewrite PTree.gso by lia. exact Hle1sv. }
-    assert (Hhid_ne: hid <> N /\ hid <> Pos.succ N /\ tid <> N /\ tid <> Pos.succ N).
-    { pose proof (Hbndg hid ltac:(simpl; auto)). pose proof (Hbndg tid ltac:(simpl; auto)).
-      unfold N, Plt in *. repeat split; lia. }
-    destruct Hhid_ne as (Hh1 & Hh2 & Ht1 & Ht2).
-    set (le3 := PTree.set hid hx le2) in *.
-    set (le4 := PTree.set tid (Vptr b (Ptrofs.repr (q + 16))) le3) in *.
-    assert (Hle4hid: le4 ! hid = Some hx).
-    { unfold le4. rewrite PTree.gso.
-      - unfold le3. apply PTree.gss.
-      - simpl in Hnd. rewrite NoDup_cons_iff in Hnd. intro; subst; apply (proj1 Hnd); left; reflexivity. }
-    assert (Hle4tid: le4 ! tid = Some (Vptr b (Ptrofs.repr (q + 16)))) by (unfold le4; apply PTree.gss).
-    assert (Hframe04: forall j, ~ In j [hid; tid] -> Plt j N -> le4 ! j = le ! j).
-    { intros j Hjn Hjg. unfold le4, le3, le2, le1.
-      rewrite PTree.gso by (intro; subst; apply Hjn; right; left; reflexivity).
-      rewrite PTree.gso by (intro; subst; apply Hjn; left; reflexivity).
-      rewrite PTree.gso by (unfold N, Plt in *; lia).
-      rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
-    destruct (Hbranch le4 [hx; Vptr b (Ptrofs.repr (q + 16))])
-      as (le_b & m_b & x & Hexb & Hmonb & Hevb & Hvrb & Hframeb).
-    { constructor; [|constructor; [|constructor]].
-      - eapply LowerClightDefault.vr_leaf; [eapply arel_cdec; exact Harhe | exact Harhe].
-      - assert (Hartv: arel m tv (Vptr b (Ptrofs.repr (q + 16)))).
-        { eapply arel_cur; [exact Het | lia | simpl in Hfit; lia | exact Hcaet]. }
-        eapply LowerClightDefault.vr_leaf; [eapply arel_cdec; exact Hartv | exact Hartv]. }
-    { simpl. constructor; [exact Hle4hid | constructor; [exact Hle4tid | constructor]]. }
-    { simpl. exact Hframe04. }
-    exists (PTree.set (Pos.succ (Pos.succ N)) x le_b), m_b, x.
-    split.
-    { eapply aexec_seq; [apply exec_Sset; exact Hevscrut|].
-      eapply aexec_seq.
-      { apply exec_Sset.
-        apply (aload_slot le1 m N b (Ptrofs.repr q) 1
-                 (Vlong (Int64.repr (Z.of_nat (S (Datatypes.length es_t)))))); [exact Hle1sv | lia |].
-        rewrite ArrayCopy.ptrofs_add_repr. rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
-        replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint. exact Hlnq. }
-      eapply exec_Sifthenelse.
-      { apply (proj1 (cond_eq le2 m (Pos.succ N)
-                 (Z.of_nat (S (Datatypes.length es_t))) ltac:(apply PTree.gss) HNb)). }
-      { apply (proj2 (cond_eq le2 m (Pos.succ N)
-                 (Z.of_nat (S (Datatypes.length es_t))) ltac:(apply PTree.gss) HNb)). }
-      replace (Z.eqb (Z.of_nat (S (Datatypes.length es_t))) 0) with false
-        by (symmetry; apply Z.eqb_neq; lia).
-      eapply aexec_seq.
-      { apply exec_Sset.
-        apply (aload_slot le2 m N b (Ptrofs.repr q) 0 hx); [exact Hle2sv | lia |].
-        rewrite ArrayCopy.ptrofs_add_repr. rewrite (Ptrofs.unsigned_repr (q + 8 * 0)) by lia.
-        replace (q + 8 * 0)%Z with q by lia. exact Hhd. }
-      eapply aexec_seq.
-      { apply exec_Sset.
-        apply (eval_ptr_add le3 m N b (Ptrofs.repr q) 2); [|lia].
-        unfold le3. rewrite PTree.gso by (apply not_eq_sym; exact Hh1). exact Hle2sv. }
-      replace (Ptrofs.add (Ptrofs.repr q) (Ptrofs.repr (8 * 2))) with (Ptrofs.repr (q + 16)) in *
-        by (rewrite ArrayCopy.ptrofs_add_repr; f_equal; lia).
-      eapply aexec_seq; [exact Hexb|]. apply exec_Sset; exact Hevb. }
-    split; [exact Hmonb|].
-    split; [apply eval_Etempvar; apply PTree.gss|].
-    split; [exact Hvrb|].
-    split; [unfold N in *; rewrite ?gen_next_mk in Hg'; rewrite Hg'; rewrite ?gen_next_mk; unfold Ple; lia|].
-    split.
-    { intros j Hjn Hjnb.
-      assert (Hjg: Plt j N) by (unfold N, Plt, Ple in *; lia).
-      rewrite PTree.gso by (unfold N, Plt in *; lia).
-      rewrite (Hframeb j Hjnb). apply Hframe04; [exact Hjn | exact Hjg]. }
-    exists (Pos.succ (Pos.succ N)). split; [reflexivity | unfold N in *; rewrite ?gen_next_mk in Hg'; rewrite Hg'; rewrite ?gen_next_mk; unfold Plt; lia].
-  Qed.
-
-  Lemma uei_nil_hit:
-    forall scrut_e lbrs sd def_e g sbody res_e g' le m vk v binds_c sb_c eb_c nbody pre post,
-      mon_ok (ccuei reg "List" scrut_e lbrs (sd, def_e) g) (sbody, res_e) g' ->
-      eval_expr ge empty_env le m scrut_e vk ->
-      cval_rel m tvalp (S.VConstr "List" "Nil" []) vk ->
-      lbrs = (pre ++ ("Nil", binds_c, (sb_c, eb_c)) :: post)%list ->
-      Forall (fun lb => tag reg "List" (fst (fst lb)) <> tag reg "List" "Nil") pre ->
-      Datatypes.length binds_c = 0%nat ->
-      NoDup (map snd binds_c) ->
-      (forall i, In i (map snd binds_c) -> Plt i (gen_next g)) ->
-      Ple nbody (gen_next g) ->
-      (forall le0 ws,
-          Forall2 (cval_rel m tvalp) [] ws ->
-          Forall2 (fun b w => le0 ! (snd b) = Some w) binds_c ws ->
-          (forall j, ~ In j (map snd binds_c) -> Plt j (gen_next g) -> le0 ! j = le ! j) ->
-          exists le' m' x,
-            Clight2.exec_stmt ge empty_env le0 m sb_c E0 le' m' Out_normal /\
-            mem_incr m m' /\
-            eval_expr ge empty_env le' m' eb_c x /\
-            cval_rel m' tvalp v x /\
-            (forall j, Plt j nbody -> le' ! j = le0 ! j)) ->
-      exists le' m' x,
-        Clight2.exec_stmt ge empty_env le m sbody E0 le' m' Out_normal /\
-        mem_incr m m' /\
-        eval_expr ge empty_env le' m' res_e x /\
-        cval_rel m' tvalp v x /\
-        Ple (gen_next g) (gen_next g') /\
-        (forall j, ~ In j (map snd binds_c) -> Plt j nbody -> le' ! j = le ! j) /\
-        (exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g')).
-  Proof.
-    intros scrut_e lbrs sd def_e g sbody res_e g' le m vk v binds_c sb_c eb_c nbody pre post
-           Hmon Hevscrut Hvrk Hlbrs Hpredist Hlenb Hnd Hbndg Hnb Hbranch.
-    assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
-    assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
-    assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
-    pose proof (LowerClightChar.find_lbr_hit reg "List" lbrs pre post "Nil"
-                  binds_c (sb_c, eb_c) Hlbrs Hpredist) as Hfind.
-    apply length_zero_iff_nil in Hlenb. subst binds_c.
-    destruct (arel_list_cur m (S.VConstr "List" "Nil" []) vk
-                ltac:(constructor) Hvrk) as (b & q & es & xs & Htx & Hlit & Hq0 & Hfit & Hcae).
-    subst vk.
-    simpl in Hlit. injection Hlit as Hes. subst es.
-    inversion Hcae as [b0 q0 Hd0 Hl0 |]; subst.
-    simpl in Hfit.
-    unfold ccuei in Hmon.
-    apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
-    apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
-    apply bind_inv in Hmon as [res [g3 [Eres Hmon]]]. apply gensym_inv in Eres as [Hres Hg3].
-    apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst sbody res_e.
-    subst sv lv res. subst g1 g2 g3.
-    rewrite ?gen_next_mk in Hg' |- *. rewrite Hfind in *.
-    assert (Hqub: (q + 8 <= Ptrofs.max_unsigned)%Z) by lia.
-    set (N := gen_next g) in *.
-    set (le1 := PTree.set N (Vptr b (Ptrofs.repr q)) le) in *.
-    set (le2 := PTree.set (Pos.succ N) (Vlong (Int64.repr 0)) le1) in *.
-    assert (Hle1sv: le1 ! N = Some (Vptr b (Ptrofs.repr q))) by apply PTree.gss.
-    assert (Hframe2: forall j, Plt j N -> le2 ! j = le ! j).
-    { intros j Hjg. unfold le2. rewrite PTree.gso by (unfold N, Plt in *; lia).
-      unfold le1. rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
-    destruct (Hbranch le2 [] ltac:(constructor) ltac:(constructor)
-                ltac:(intros j _ Hjg; apply Hframe2; exact Hjg))
-      as (le_b & m_b & x & Hexb & Hmonb & Hevb & Hvrb & Hframeb).
-    exists (PTree.set (Pos.succ (Pos.succ N)) x le_b), m_b, x.
-    split.
-    { eapply aexec_seq; [apply exec_Sset; exact Hevscrut|].
-      eapply aexec_seq.
-      { apply exec_Sset.
-        apply (aload_slot le1 m N b (Ptrofs.repr q) 1 (Vlong (Int64.repr 0)));
-          [exact Hle1sv | lia |].
-        rewrite ArrayCopy.ptrofs_add_repr. rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
-        replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint. exact Hl0. }
-      eapply exec_Sifthenelse.
-      { apply (proj1 (cond_eq le2 m (Pos.succ N) 0 ltac:(apply PTree.gss) ltac:(lia))). }
-      { apply (proj2 (cond_eq le2 m (Pos.succ N) 0 ltac:(apply PTree.gss) ltac:(lia))). }
-      simpl.
-      eapply aexec_seq; [exact Hexb|]. apply exec_Sset; exact Hevb. }
-    split; [exact Hmonb|].
-    split; [apply eval_Etempvar; apply PTree.gss|].
-    split; [exact Hvrb|].
-    split; [unfold N in *; rewrite ?gen_next_mk in Hg'; rewrite Hg'; rewrite ?gen_next_mk; unfold Ple; lia|].
-    split.
-    { intros j _ Hjnb.
-      assert (Hjg: Plt j N) by (unfold N, Plt, Ple in *; lia).
-      rewrite PTree.gso by (unfold N, Plt in *; lia).
-      rewrite (Hframeb j Hjnb). apply Hframe2; exact Hjg. }
-    exists (Pos.succ (Pos.succ N)). split; [reflexivity | unfold N in *; rewrite ?gen_next_mk in Hg'; rewrite Hg'; rewrite ?gen_next_mk; unfold Plt; lia].
-  Qed.
-
-  Lemma uei_correct_hit:
-    forall t scrut_e lbrs sd def_e g sbody res_e g',
-      mon_ok (ccuei reg t scrut_e lbrs (sd, def_e) g) (sbody, res_e) g' ->
-      forall le m c vs vk v binds_c sb_c eb_c nbody pre post,
-        eval_expr ge empty_env le m scrut_e vk ->
-        cval_rel m tvalp (S.VConstr t c vs) vk ->
-        lbrs = (pre ++ (c, binds_c, (sb_c, eb_c)) :: post)%list ->
-        Forall (fun lb => tag reg t (fst (fst lb)) <> tag reg t c) pre ->
-        Datatypes.length binds_c = Datatypes.length vs ->
-        (Z.of_nat (Datatypes.length binds_c) <= Int.max_signed)%Z ->
-        NoDup (map snd binds_c) ->
-        (forall i, In i (map snd binds_c) -> Plt i (gen_next g)) ->
-        Ple nbody (gen_next g) ->
-        (forall le0 ws,
-            Forall2 (cval_rel m tvalp) vs ws ->
-            Forall2 (fun b w => le0 ! (snd b) = Some w) binds_c ws ->
-            (forall j, ~ In j (map snd binds_c) -> Plt j (gen_next g) -> le0 ! j = le ! j) ->
-            exists le' m' x,
-              Clight2.exec_stmt ge empty_env le0 m sb_c E0 le' m' Out_normal /\
-              mem_incr m m' /\
-              eval_expr ge empty_env le' m' eb_c x /\
-              cval_rel m' tvalp v x /\
-              (forall j, Plt j nbody -> le' ! j = le0 ! j)) ->
-        exists le' m' x,
-          Clight2.exec_stmt ge empty_env le m sbody E0 le' m' Out_normal /\
-          mem_incr m m' /\
-          eval_expr ge empty_env le' m' res_e x /\
-          cval_rel m' tvalp v x /\
-          Ple (gen_next g) (gen_next g') /\
-          (forall j, ~ In j (map snd binds_c) -> Plt j nbody -> le' ! j = le ! j) /\
-          (exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g')).
-  Proof.
-    intros t scrut_e lbrs sd def_e g sbody res_e g' Hmon
-           le m c vs vk v binds_c sb_c eb_c nbody pre post
-           Hevscrut Hvrk Hlbrs Hpredist Hlen Hlenb Hnd Hbndg Hnb Hbranch.
-    destruct (String.eqb t "List") eqn:EList.
-    - apply String.eqb_eq in EList; subst t.
-      destruct (clist_scrut m c vs vk Hvrk) as [[Ec Evs] | [hv [tv [Ec Evs]]]]; subst c vs.
-      + exact (uei_nil_hit scrut_e lbrs sd def_e g sbody res_e g' le m vk v binds_c sb_c eb_c
-                 nbody pre post Hmon Hevscrut Hvrk Hlbrs Hpredist Hlen Hnd Hbndg Hnb Hbranch).
-      + exact (uei_cons_hit scrut_e lbrs sd def_e g sbody res_e g' le m hv tv vk v binds_c sb_c eb_c
-                 nbody pre post Hmon Hevscrut Hvrk Hlbrs Hpredist Hlen Hnd Hbndg Hnb Hbranch).
-    - destruct (String.eqb t "Bool" || String.eqb t "Char")%bool eqn:EBC.
-      + unfold ccuei in Hmon. rewrite EBC in Hmon.
-        destruct (String.eqb t "Char") eqn:EChar.
-        * apply String.eqb_eq in EChar; subst t.
-          exact (uei_char_hit reg ge Hbool_false Hbool_true cdec arel
-                   ccdec_bool ccdec_char carel_bool_complete carel_char_sound
-                   scrut_e lbrs sd def_e g sbody res_e g' Hmon le m c vs vk v binds_c sb_c eb_c
-                   nbody pre post Hevscrut Hvrk Hlbrs Hpredist Hlen Hlenb Hnd Hbndg Hnb Hbranch).
-        * destruct (String.eqb t "Bool") eqn:EBool.
-          { apply String.eqb_eq in EBool; subst t.
-            exact (uei_bool_hit reg ge tags_lt Hbool_false Hbool_true cdec arel
-                     ccdec_bool carel_bool_sound
-                     scrut_e lbrs sd def_e g sbody res_e g' Hmon le m c vs vk v binds_c sb_c eb_c
-                     nbody pre post Hevscrut Hvrk Hlbrs Hpredist Hlen Hlenb Hnd Hbndg Hnb Hbranch). }
-          { simpl in EBC. discriminate EBC. }
-      + unfold ccuei in Hmon. rewrite EBC in Hmon. rewrite EList in Hmon.
-        assert (Hleaf: cdec (S.VConstr t c vs) = false)
-          by (simpl; rewrite EBC, EList; reflexivity).
-        exact (LowerClightDefault.uei_hit reg ge Hptr64 cdec arel tags_lt
-                 t scrut_e lbrs sd def_e g sbody res_e g' Hmon le m c vs vk v binds_c sb_c eb_c
-                 nbody pre post Hevscrut Hvrk Hleaf Hlbrs Hpredist Hlen Hlenb Hnd Hbndg Hnb Hbranch).
-  Qed.
-
-  Lemma uei_list_miss:
-    forall scrut_e lbrs sd def_e g sbody res_e g' le m c vs vk v nbody,
-      mon_ok (ccuei reg "List" scrut_e lbrs (sd, def_e) g) (sbody, res_e) g' ->
-      eval_expr ge empty_env le m scrut_e vk ->
-      cval_rel m tvalp (S.VConstr "List" c vs) vk ->
-      Forall (fun lb => tag reg "List" (fst (fst lb)) <> tag reg "List" c) lbrs ->
-      Ple nbody (gen_next g) ->
-      (forall le0,
-          (forall j, Plt j (gen_next g) -> le0 ! j = le ! j) ->
-          exists le' m' x,
-            Clight2.exec_stmt ge empty_env le0 m sd E0 le' m' Out_normal /\
-            mem_incr m m' /\
-            eval_expr ge empty_env le' m' def_e x /\
-            cval_rel m' tvalp v x /\
-            (forall j, Plt j nbody -> le' ! j = le0 ! j)) ->
-      exists le' m' x,
-        Clight2.exec_stmt ge empty_env le m sbody E0 le' m' Out_normal /\
-        mem_incr m m' /\
-        eval_expr ge empty_env le' m' res_e x /\
-        cval_rel m' tvalp v x /\
-        Ple (gen_next g) (gen_next g') /\
-        (forall j, Plt j nbody -> le' ! j = le ! j) /\
-        (exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g')).
-  Proof.
-    intros scrut_e lbrs sd def_e g sbody res_e g' le m c vs vk v nbody
-           Hmon Hevscrut Hvrk Hmiss Hnb Hdefault.
-    assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
-    assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
-    assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
-    destruct (arel_list_cur m (S.VConstr "List" c vs) vk
-                ltac:(constructor) Hvrk) as (b & q & es & xs & Htx & Hlit & Hq0 & Hfit & Hcae).
-    subst vk.
-    unfold ccuei in Hmon.
-    apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
-    apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
-    apply bind_inv in Hmon as [res [g3 [Eres Hmon]]]. apply gensym_inv in Eres as [Hres Hg3].
-    apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst sbody res_e.
-    subst sv lv res. subst g1 g2 g3.
-    rewrite ?gen_next_mk in Hg' |- *.
-    set (N := gen_next g) in *.
-    set (le1 := PTree.set N (Vptr b (Ptrofs.repr q)) le) in *.
-    assert (Hle1sv: le1 ! N = Some (Vptr b (Ptrofs.repr q))) by apply PTree.gss.
-    assert (Egn: gen_next g' = Pos.succ (Pos.succ (Pos.succ N)))
-      by (rewrite Hg'; rewrite ?gen_next_mk; reflexivity).
-    destruct (clist_scrut m c vs (Vptr b (Ptrofs.repr q)) Hvrk)
-      as [[Ec Evs] | [hv [tv [Ec Evs]]]].
-    - subst c vs. simpl in Hlit. injection Hlit as Hes. subst es.
-      inversion Hcae as [b0 q0 Hd0 Hl0 |]; subst.
-      simpl in Hfit.
-      assert (Hqub: (q + 8 <= Ptrofs.max_unsigned)%Z) by lia.
-      pose proof (LowerClightChar.find_lbr_miss reg "List" lbrs "Nil" Hmiss) as Hfind.
-      rewrite Hfind in *.
-      set (le2 := PTree.set (Pos.succ N) (Vlong (Int64.repr 0)) le1) in *.
-      assert (Hframe2: forall j, Plt j N -> le2 ! j = le ! j).
-      { intros j Hjg. unfold le2. rewrite PTree.gso by (unfold N, Plt in *; lia).
-        unfold le1. rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
-      destruct (Hdefault le2 ltac:(intros j Hjg; apply Hframe2; exact Hjg))
-        as (le_b & m_b & x & Hexsd & Hmonb & Hevdef & Hvrb & Hframeb).
-      exists (PTree.set (Pos.succ (Pos.succ N)) x le_b), m_b, x.
-      split.
-      { eapply aexec_seq; [apply exec_Sset; exact Hevscrut|].
-        eapply aexec_seq.
+    induction es as [|e es IH]; intros m v x Hle Hla;
+      pose proof (list_at_array_inv m v x Hla) as HAI.
+    - destruct (list_elems_inv v [] Hle) as [[Hv _] | (h & t & es' & _ & Hbad & _)];
+        [|discriminate Hbad].
+      subst v.
+      destruct Hla as (b & q & es0 & xs0 & Hle0 & Hx & Hq0 & Hfit & Hae).
+      injection Hle0 as Hle0. subst es0. subst x.
+      inversion Hae as [q1 Hd Hl|]; subst.
+      constructor.
+      + apply val_casted_ptr_ptr.
+      + intros m' Hincr. apply inv_top_list.
+        eapply array_inv_incr; [exact HAI | exact Hincr].
+      + intros m' Hincr.
+        intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
+               Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
+        pose proof (LowerClightChar.find_lbr_hit reg "List" lbrs pre post "Nil"
+                      binds (sb, eb) Hsplit Hpre) as Hfind.
+        apply length_zero_iff_nil in Hlenb. subst binds.
+        rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
+        apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
+        apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
+        apply bind_inv in Hmon as [rs [g3 [Ers Hmon]]]. apply gensym_inv in Ers as [Hrs Hg3].
+        apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst sbody res_e.
+        subst sv lv rs g1 g2 g3.
+        rewrite ?gen_next_mk in Hg' |- *. rewrite Hfind.
+        set (N := gen_next g) in *.
+        set (le1 := PTree.set N (Vptr b (Ptrofs.repr q)) le) in *.
+        set (le2 := PTree.set (Pos.succ N) (Vlong (Int64.repr 0)) le1) in *.
+        assert (Hle1sv: le1 ! N = Some (Vptr b (Ptrofs.repr q))) by apply PTree.gss.
+        assert (Hle2lv: le2 ! (Pos.succ N) = Some (Vlong (Int64.repr 0))) by apply PTree.gss.
+        assert (Hframe2: forall j, Plt j N -> le2 ! j = le ! j).
+        { intros j Hj. unfold le2. rewrite PTree.gso by (unfold N, Plt in *; lia).
+          unfold le1. rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
+        assert (Hex1: Clight2.exec_stmt ge empty_env le m' (Sset N scrut_e) E0 le1 m' Out_normal)
+          by (apply exec_Sset; exact Hev).
+        assert (Hex2: Clight2.exec_stmt ge empty_env le1 m'
+                  (Sset (Pos.succ N) (ArrayCopy.aslot N (cl 1))) E0 le2 m' Out_normal).
         { apply exec_Sset.
-          apply (aload_slot le1 m N b (Ptrofs.repr q) 1 (Vlong (Int64.repr 0)));
+          apply (aload_slot le1 m' N b (Ptrofs.repr q) 1 (Vlong (Int64.repr 0)));
             [exact Hle1sv | lia |].
-          rewrite ArrayCopy.ptrofs_add_repr. rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
-          replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint. exact Hl0. }
-        eapply exec_Sifthenelse.
-        { apply (proj1 (cond_eq le2 m (Pos.succ N) 0 ltac:(apply PTree.gss) ltac:(lia))). }
-        { apply (proj2 (cond_eq le2 m (Pos.succ N) 0 ltac:(apply PTree.gss) ltac:(lia))). }
-        simpl.
-        eapply aexec_seq; [exact Hexsd|]. apply exec_Sset; exact Hevdef. }
-      split; [exact Hmonb|].
-      split; [apply eval_Etempvar; apply PTree.gss|].
-      split; [exact Hvrb|].
-      split; [rewrite Egn; unfold N, Ple in *; lia|].
-      split.
-      { intros j Hjnb.
-        assert (Hjg: Plt j N) by (unfold N, Plt, Ple in *; lia).
+          rewrite ArrayCopy.ptrofs_add_repr.
+          rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by (simpl in Hfit; lia).
+          replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
+          apply Hincr; exact Hl. }
+        exists (@nil val), le2.
+        split; [constructor|].
+        split; [constructor|].
+        split; [intros j _ Hj; apply Hframe2; exact Hj|].
+        intros le' m'' x' Hexec Hev' Hfr.
+        exists (PTree.set (Pos.succ (Pos.succ N)) x' le').
+        split.
+        { eapply aexec_seq; [exact Hex1|]. eapply aexec_seq; [exact Hex2|].
+          eapply exec_Sifthenelse.
+          - apply (proj1 (cond_eq le2 m' (Pos.succ N) 0 Hle2lv ltac:(lia))).
+          - apply (proj2 (cond_eq le2 m' (Pos.succ N) 0 Hle2lv ltac:(lia))).
+          - eapply aexec_seq; [exact Hexec|]. apply exec_Sset; exact Hev'. }
+        split; [apply eval_Etempvar; apply PTree.gss|].
+        intros j _ Hj.
+        assert (HjN: Plt j N) by (unfold N, Plt, Ple in *; lia).
         rewrite PTree.gso by (unfold N, Plt in *; lia).
-        rewrite (Hframeb j Hjnb). apply Hframe2; exact Hjg. }
-      exists (Pos.succ (Pos.succ N)). split; [reflexivity | rewrite Egn; unfold N, Plt in *; lia].
-    - subst c vs. simpl in Hlit.
-      destruct (list_elems tv) as [es_t|] eqn:Het; [|discriminate Hlit].
-      injection Hlit as Hes. subst es.
-      inversion Hcae as [|b0 q0 e0 es0 x0 xs0 Hhd Hlnq Harhe Hcaet]; subst.
-      simpl in Hfit.
-      assert (HNb: (0 <= Z.of_nat (S (Datatypes.length es_t)) <= Int64.max_unsigned)%Z)
-        by (split; [apply Nat2Z.is_nonneg | lia]).
-      assert (Hqub: (q + 8 <= Ptrofs.max_unsigned)%Z) by lia.
-      pose proof (LowerClightChar.find_lbr_miss reg "List" lbrs "Cons" Hmiss) as Hfind.
-      rewrite Hfind in *.
-      set (le2 := PTree.set (Pos.succ N)
-                    (Vlong (Int64.repr (Z.of_nat (S (Datatypes.length es_t))))) le1) in *.
-      assert (Hframe2: forall j, Plt j N -> le2 ! j = le ! j).
-      { intros j Hjg. unfold le2. rewrite PTree.gso by (unfold N, Plt in *; lia).
-        unfold le1. rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
-      destruct (Hdefault le2 ltac:(intros j Hjg; apply Hframe2; exact Hjg))
-        as (le_b & m_b & x & Hexsd & Hmonb & Hevdef & Hvrb & Hframeb).
-      exists (PTree.set (Pos.succ (Pos.succ N)) x le_b), m_b, x.
-      split.
-      { eapply aexec_seq; [apply exec_Sset; exact Hevscrut|].
-        eapply aexec_seq.
+        rewrite (Hfr j Hj). apply Hframe2; exact HjN.
+      + intros m' Hincr.
+        intros nbody scrut_e lbrs sd def_e g sbody res_e g' le Hmon Hev Halldist Hnb.
+        pose proof (LowerClightChar.find_lbr_miss reg "List" lbrs "Nil" Halldist) as Hfind.
+        rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
+        apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
+        apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
+        apply bind_inv in Hmon as [rs [g3 [Ers Hmon]]]. apply gensym_inv in Ers as [Hrs Hg3].
+        apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst sbody res_e.
+        subst sv lv rs g1 g2 g3.
+        rewrite ?gen_next_mk in Hg' |- *. rewrite Hfind.
+        set (N := gen_next g) in *.
+        set (le1 := PTree.set N (Vptr b (Ptrofs.repr q)) le) in *.
+        set (le2 := PTree.set (Pos.succ N) (Vlong (Int64.repr 0)) le1) in *.
+        assert (Hle1sv: le1 ! N = Some (Vptr b (Ptrofs.repr q))) by apply PTree.gss.
+        assert (Hle2lv: le2 ! (Pos.succ N) = Some (Vlong (Int64.repr 0))) by apply PTree.gss.
+        assert (Hframe2: forall j, Plt j N -> le2 ! j = le ! j).
+        { intros j Hj. unfold le2. rewrite PTree.gso by (unfold N, Plt in *; lia).
+          unfold le1. rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
+        assert (Hex1: Clight2.exec_stmt ge empty_env le m' (Sset N scrut_e) E0 le1 m' Out_normal)
+          by (apply exec_Sset; exact Hev).
+        assert (Hex2: Clight2.exec_stmt ge empty_env le1 m'
+                  (Sset (Pos.succ N) (ArrayCopy.aslot N (cl 1))) E0 le2 m' Out_normal).
         { apply exec_Sset.
-          apply (aload_slot le1 m N b (Ptrofs.repr q) 1
-                   (Vlong (Int64.repr (Z.of_nat (S (Datatypes.length es_t)))))); [exact Hle1sv | lia |].
-          rewrite ArrayCopy.ptrofs_add_repr. rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
-          replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint. exact Hlnq. }
-        eapply exec_Sifthenelse.
-        { apply (proj1 (cond_eq le2 m (Pos.succ N) (Z.of_nat (S (Datatypes.length es_t)))
-                   ltac:(apply PTree.gss) HNb)). }
-        { apply (proj2 (cond_eq le2 m (Pos.succ N) (Z.of_nat (S (Datatypes.length es_t)))
-                   ltac:(apply PTree.gss) HNb)). }
-        replace (Z.eqb (Z.of_nat (S (Datatypes.length es_t))) 0) with false
-          by (symmetry; apply Z.eqb_neq; lia).
-        eapply aexec_seq; [exact Hexsd|]. apply exec_Sset; exact Hevdef. }
-      split; [exact Hmonb|].
-      split; [apply eval_Etempvar; apply PTree.gss|].
-      split; [exact Hvrb|].
-      split; [rewrite Egn; unfold N, Ple in *; lia|].
-      split.
-      { intros j Hjnb.
-        assert (Hjg: Plt j N) by (unfold N, Plt, Ple in *; lia).
+          apply (aload_slot le1 m' N b (Ptrofs.repr q) 1 (Vlong (Int64.repr 0)));
+            [exact Hle1sv | lia |].
+          rewrite ArrayCopy.ptrofs_add_repr.
+          rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by (simpl in Hfit; lia).
+          replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
+          apply Hincr; exact Hl. }
+        exists le2.
+        split; [intros j Hj; apply Hframe2; exact Hj|].
+        intros le' m'' x' Hexec Hev' Hfr.
+        exists (PTree.set (Pos.succ (Pos.succ N)) x' le').
+        split.
+        { eapply aexec_seq; [exact Hex1|]. eapply aexec_seq; [exact Hex2|].
+          eapply exec_Sifthenelse.
+          - apply (proj1 (cond_eq le2 m' (Pos.succ N) 0 Hle2lv ltac:(lia))).
+          - apply (proj2 (cond_eq le2 m' (Pos.succ N) 0 Hle2lv ltac:(lia))).
+          - eapply aexec_seq; [exact Hexec|]. apply exec_Sset; exact Hev'. }
+        split; [apply eval_Etempvar; apply PTree.gss|].
+        intros j Hj.
+        assert (HjN: Plt j N) by (unfold N, Plt, Ple in *; lia).
         rewrite PTree.gso by (unfold N, Plt in *; lia).
-        rewrite (Hframeb j Hjnb). apply Hframe2; exact Hjg. }
-      exists (Pos.succ (Pos.succ N)). split; [reflexivity | rewrite Egn; unfold N, Plt in *; lia].
+        rewrite (Hfr j Hj). apply Hframe2; exact HjN.
+    - destruct (list_elems_inv v (e :: es) Hle)
+        as [[_ Hbad] | (h & t & es' & Hv & Hees & Het)]; [discriminate Hbad|].
+      injection Hees as Hhe Hese. subst h es'. subst v.
+      destruct Hla as (b & q & es0 & xs0 & Hle0 & Hx & Hq0 & Hfit & Hae).
+      rewrite Hle in Hle0. injection Hle0 as Hle0. subst es0. subst x.
+      inversion Hae as [|q1 e1 es1 hx xs1 Hhd Hln Hgh Haet]; subst.
+      set (LEN := Z.of_nat (S (Datatypes.length es))) in *.
+      assert (HLEN: (0 <= LEN <= Int64.max_unsigned)%Z).
+      { unfold LEN. change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
+        rewrite Nat2Z.inj_succ in Hfit |- *. lia. }
+      assert (Hqfit: (q + 16 <= Ptrofs.max_unsigned)%Z).
+      { change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
+        rewrite Nat2Z.inj_succ in Hfit. lia. }
+      assert (Htla: list_at m t (Vptr b (Ptrofs.repr (q + 16)))).
+      { exists b, (q + 16)%Z, es, xs1.
+        split; [exact Het|]. split; [reflexivity|]. split; [lia|].
+        split; [| exact Haet].
+        change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
+        rewrite Nat2Z.inj_succ in Hfit. lia. }
+      pose proof (IH m t (Vptr b (Ptrofs.repr (q + 16))) Het Htla) as Hgt.
+      constructor.
+      + apply val_casted_ptr_ptr.
+      + intros m' Hincr. apply inv_top_list.
+        eapply array_inv_incr; [exact HAI | exact Hincr].
+      + intros m' Hincr.
+        intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
+               Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
+        pose proof (LowerClightChar.find_lbr_hit reg "List" lbrs pre post "Cons"
+                      binds (sb, eb) Hsplit Hpre) as Hfind.
+        destruct binds as [|[xh hid] [|[xt tid] [|? ?]]]; try (simpl in Hlenb; discriminate).
+        simpl in Hnd, Hplt.
+        rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
+        apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
+        apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
+        apply bind_inv in Hmon as [rs [g3 [Ers Hmon]]]. apply gensym_inv in Ers as [Hrs Hg3].
+        apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst sbody res_e.
+        subst sv lv rs g1 g2 g3.
+        rewrite ?gen_next_mk in Hg' |- *. rewrite Hfind.
+        set (N := gen_next g) in *.
+        set (le1 := PTree.set N (Vptr b (Ptrofs.repr q)) le) in *.
+        set (le2 := PTree.set (Pos.succ N) (Vlong (Int64.repr LEN)) le1) in *.
+        assert (Hids: hid <> N /\ hid <> Pos.succ N /\ tid <> N /\ tid <> Pos.succ N
+                      /\ hid <> tid).
+        { pose proof (Hplt hid ltac:(simpl; auto)) as H1.
+          pose proof (Hplt tid ltac:(simpl; auto)) as H2.
+          inversion Hnd as [|? ? Hnin ?]; subst.
+          unfold N, Plt in *. repeat split; try lia.
+          intro Hc; subst tid; apply Hnin; left; reflexivity. }
+        destruct Hids as (Ohn & Ohsn & Otn & Otsn & Oht).
+        assert (Hle1sv: le1 ! N = Some (Vptr b (Ptrofs.repr q))) by apply PTree.gss.
+        assert (Hle2sv: le2 ! N = Some (Vptr b (Ptrofs.repr q)))
+          by (unfold le2; rewrite PTree.gso by (unfold N; lia); exact Hle1sv).
+        assert (Hle2lv: le2 ! (Pos.succ N) = Some (Vlong (Int64.repr LEN))) by apply PTree.gss.
+        set (le3 := PTree.set hid hx le2) in *.
+        set (le4 := PTree.set tid (Vptr b (Ptrofs.repr (q + 16))) le3) in *.
+        assert (Hle4hid: le4 ! hid = Some hx)
+          by (unfold le4; rewrite PTree.gso by exact Oht;
+              unfold le3; apply PTree.gss).
+        assert (Hle4tid: le4 ! tid = Some (Vptr b (Ptrofs.repr (q + 16))))
+          by (unfold le4; apply PTree.gss).
+        assert (Hle3sv: le3 ! N = Some (Vptr b (Ptrofs.repr q)))
+          by (unfold le3; rewrite PTree.gso by (apply not_eq_sym; exact Ohn); exact Hle2sv).
+        assert (Hframe4: forall j, ~ In j [hid; tid] -> Plt j N -> le4 ! j = le ! j).
+        { intros j Hjn Hj. unfold le4, le3, le2, le1.
+          rewrite PTree.gso by (intro; subst; apply Hjn; right; left; reflexivity).
+          rewrite PTree.gso by (intro; subst; apply Hjn; left; reflexivity).
+          rewrite PTree.gso by (unfold N, Plt in *; lia).
+          rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
+        assert (Hex1: Clight2.exec_stmt ge empty_env le m' (Sset N scrut_e) E0 le1 m' Out_normal)
+          by (apply exec_Sset; exact Hev).
+        assert (Hex2: Clight2.exec_stmt ge empty_env le1 m'
+                  (Sset (Pos.succ N) (ArrayCopy.aslot N (cl 1))) E0 le2 m' Out_normal).
+        { apply exec_Sset.
+          apply (aload_slot le1 m' N b (Ptrofs.repr q) 1 (Vlong (Int64.repr LEN)));
+            [exact Hle1sv | lia |].
+          rewrite ArrayCopy.ptrofs_add_repr.
+          rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
+          replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
+          apply Hincr; exact Hln. }
+        exists [hx; Vptr b (Ptrofs.repr (q + 16))], le4.
+        split.
+        { constructor; [eapply LowerClightCorrect.val_rel_incr; [exact Hgh | exact Hincr]|].
+          constructor; [eapply LowerClightCorrect.val_rel_incr; [exact Hgt | exact Hincr]|].
+          constructor. }
+        split.
+        { constructor; [exact Hle4hid|]. constructor; [exact Hle4tid|]. constructor. }
+        split; [exact Hframe4|].
+        intros le' m'' x' Hexec Hev' Hfr.
+        exists (PTree.set (Pos.succ (Pos.succ N)) x' le').
+        split.
+        { eapply aexec_seq; [exact Hex1|]. eapply aexec_seq; [exact Hex2|].
+          eapply exec_Sifthenelse.
+          - apply (proj1 (cond_eq le2 m' (Pos.succ N) LEN Hle2lv HLEN)).
+          - apply (proj2 (cond_eq le2 m' (Pos.succ N) LEN Hle2lv HLEN)).
+          - replace (Z.eqb LEN 0) with false
+              by (symmetry; apply Z.eqb_neq; unfold LEN; rewrite Nat2Z.inj_succ; lia).
+            eapply aexec_seq.
+            { apply exec_Sset.
+              apply (aload_slot le2 m' N b (Ptrofs.repr q) 0 hx); [exact Hle2sv | lia |].
+              rewrite ArrayCopy.ptrofs_add_repr.
+              rewrite (Ptrofs.unsigned_repr (q + 8 * 0)) by lia.
+              replace (q + 8 * 0)%Z with q by lia. apply Hincr; exact Hhd. }
+            eapply aexec_seq.
+            { apply exec_Sset.
+              pose proof (eval_ptr_add le3 m' N b (Ptrofs.repr q) 2 Hle3sv ltac:(lia)) as Hpa.
+              rewrite ArrayCopy.ptrofs_add_repr in Hpa.
+              replace (q + 8 * 2)%Z with (q + 16)%Z in Hpa by lia.
+              exact Hpa. }
+            eapply aexec_seq; [exact Hexec|]. apply exec_Sset; exact Hev'. }
+        split; [apply eval_Etempvar; apply PTree.gss|].
+        intros j Hjn Hj.
+        assert (HjN: Plt j N) by (unfold N, Plt, Ple in *; lia).
+        rewrite PTree.gso by (unfold N, Plt in *; lia).
+        rewrite (Hfr j Hj). apply Hframe4; [exact Hjn | exact HjN].
+      + intros m' Hincr.
+        intros nbody scrut_e lbrs sd def_e g sbody res_e g' le Hmon Hev Halldist Hnb.
+        pose proof (LowerClightChar.find_lbr_miss reg "List" lbrs "Cons" Halldist) as Hfind.
+        rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
+        apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
+        apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
+        apply bind_inv in Hmon as [rs [g3 [Ers Hmon]]]. apply gensym_inv in Ers as [Hrs Hg3].
+        apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst sbody res_e.
+        subst sv lv rs g1 g2 g3.
+        rewrite ?gen_next_mk in Hg' |- *. rewrite Hfind.
+        set (N := gen_next g) in *.
+        set (le1 := PTree.set N (Vptr b (Ptrofs.repr q)) le) in *.
+        set (le2 := PTree.set (Pos.succ N) (Vlong (Int64.repr LEN)) le1) in *.
+        assert (Hle1sv: le1 ! N = Some (Vptr b (Ptrofs.repr q))) by apply PTree.gss.
+        assert (Hle2lv: le2 ! (Pos.succ N) = Some (Vlong (Int64.repr LEN))) by apply PTree.gss.
+        assert (Hframe2: forall j, Plt j N -> le2 ! j = le ! j).
+        { intros j Hj. unfold le2. rewrite PTree.gso by (unfold N, Plt in *; lia).
+          unfold le1. rewrite PTree.gso by (unfold N, Plt in *; lia). reflexivity. }
+        assert (Hex1: Clight2.exec_stmt ge empty_env le m' (Sset N scrut_e) E0 le1 m' Out_normal)
+          by (apply exec_Sset; exact Hev).
+        assert (Hex2: Clight2.exec_stmt ge empty_env le1 m'
+                  (Sset (Pos.succ N) (ArrayCopy.aslot N (cl 1))) E0 le2 m' Out_normal).
+        { apply exec_Sset.
+          apply (aload_slot le1 m' N b (Ptrofs.repr q) 1 (Vlong (Int64.repr LEN)));
+            [exact Hle1sv | lia |].
+          rewrite ArrayCopy.ptrofs_add_repr.
+          rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
+          replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
+          apply Hincr; exact Hln. }
+        exists le2.
+        split; [intros j Hj; apply Hframe2; exact Hj|].
+        intros le' m'' x' Hexec Hev' Hfr.
+        exists (PTree.set (Pos.succ (Pos.succ N)) x' le').
+        split.
+        { eapply aexec_seq; [exact Hex1|]. eapply aexec_seq; [exact Hex2|].
+          eapply exec_Sifthenelse.
+          - apply (proj1 (cond_eq le2 m' (Pos.succ N) LEN Hle2lv HLEN)).
+          - apply (proj2 (cond_eq le2 m' (Pos.succ N) LEN Hle2lv HLEN)).
+          - replace (Z.eqb LEN 0) with false
+              by (symmetry; apply Z.eqb_neq; unfold LEN; rewrite Nat2Z.inj_succ; lia).
+            eapply aexec_seq; [exact Hexec|]. apply exec_Sset; exact Hev'. }
+        split; [apply eval_Etempvar; apply PTree.gss|].
+        intros j Hj.
+        assert (HjN: Plt j N) by (unfold N, Plt, Ple in *; lia).
+        rewrite PTree.gso by (unfold N, Plt in *; lia).
+        rewrite (Hfr j Hj). apply Hframe2; exact HjN.
   Qed.
 
-  Lemma uei_correct_miss:
-    forall t scrut_e lbrs sd def_e g sbody res_e g',
-      mon_ok (ccuei reg t scrut_e lbrs (sd, def_e) g) (sbody, res_e) g' ->
-      forall le m c vs vk v nbody,
-        eval_expr ge empty_env le m scrut_e vk ->
-        cval_rel m tvalp (S.VConstr t c vs) vk ->
-        Forall (fun lb => tag reg t (fst (fst lb)) <> tag reg t c) lbrs ->
-        Ple nbody (gen_next g) ->
-        (forall le0,
-            (forall j, Plt j (gen_next g) -> le0 ! j = le ! j) ->
-            exists le' m' x,
-              Clight2.exec_stmt ge empty_env le0 m sd E0 le' m' Out_normal /\
-              mem_incr m m' /\
-              eval_expr ge empty_env le' m' def_e x /\
-              cval_rel m' tvalp v x /\
-              (forall j, Plt j nbody -> le' ! j = le0 ! j)) ->
-        exists le' m' x,
-          Clight2.exec_stmt ge empty_env le m sbody E0 le' m' Out_normal /\
-          mem_incr m m' /\
-          eval_expr ge empty_env le' m' res_e x /\
-          cval_rel m' tvalp v x /\
-          Ple (gen_next g) (gen_next g') /\
-          (forall j, Plt j nbody -> le' ! j = le ! j) /\
-          (exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+  Lemma eval_ptr_add_inv: forall le m p b ob n w,
+      le ! p = Some (Vptr b ob) ->
+      (0 <= n <= Int64.max_unsigned)%Z ->
+      eval_expr ge empty_env le m (Ebinop Oadd (Etempvar p tptr) (cl n) tptr) w ->
+      w = Vptr b (Ptrofs.add ob (Ptrofs.repr (8 * n))).
   Proof.
-    intros t scrut_e lbrs sd def_e g sbody res_e g' Hmon
-           le m c vs vk v nbody Hevscrut Hvrk Hmiss Hnb Hdefault.
+    intros le m p b ob n w Hp Hn Hev.
+    destruct (LowerClightCorrect.eval_binop_inv ge _ _ _ _ _ _ _ _ Hev)
+      as (u1 & u2 & Hu1 & Hu2 & Hsem).
+    apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hu1.
+    rewrite Hp in Hu1. injection Hu1 as Hu1. subst u1.
+    inversion Hu2; subst;
+      [| match goal with Hl: eval_lvalue _ _ _ _ _ _ _ _ |- _ => inversion Hl end].
+    change (typeof (Etempvar p tptr)) with (Tpointer tvalp noattr) in Hsem.
+    change (typeof (cl n)) with tulong in Hsem.
+    rewrite (ArrayCopy.sem_add_tvalp_repr ge Hptr64 m b ob n Hn) in Hsem.
+    injection Hsem as Hsem. symmetry; exact Hsem.
+  Qed.
+
+  Notation exec_seq_inv := (LowerClightCorrect.exec_seq_inv ge).
+  Notation exec_set_inv := (LowerClightCorrect.exec_set_inv ge).
+  Notation exec_skip_inv := (LowerClightCorrect.exec_skip_inv ge).
+  Notation exec_ite_inv := (LowerClightCorrect.exec_ite_inv ge).
+
+  Lemma probe_cons: forall m h t b q eb,
+      (0 <= q)%Z -> (q + 16 <= Ptrofs.max_unsigned)%Z ->
+      grel m (S.VConstr "List" "Cons" [h; t]) (Vptr b (Ptrofs.repr q)) ->
+      exists w0 w1 le0,
+        grel m h w0 /\ grel m t w1 /\
+        le0 ! 2%positive = Some w0 /\ le0 ! 3%positive = Some w1 /\
+        (forall x', eval_expr ge empty_env le0 m eb x' ->
+           exists wh le3,
+             Mem.load Mptr m b q = Some wh /\
+             le3 ! 2%positive = Some wh /\
+             le3 ! 3%positive = Some (Vptr b (Ptrofs.repr (q + 16))) /\
+             eval_expr ge empty_env le3 m eb x').
+  Proof.
+    intros m h t b q eb Hq0 Hqb GREL.
+    assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
+    assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
+    set (psc := Etempvar 1%positive tvalp) in *.
+    set (pbad := Etempvar 7%positive tvalp) in *.
+    set (pbinds := [("h"%string, 2%positive); ("t"%string, 3%positive)]) in *.
+    set (plbrs := [("Cons"%string, pbinds, (Sskip, eb))]) in *.
+    set (pg := mkgenerator 4%positive (@nil (ident * type))) in *.
+    set (ple := PTree.set 1%positive (Vptr b (Ptrofs.repr q)) (PTree.empty val)) in *.
+    set (pcons := Ssequence (Sset 2%positive (ArrayCopy.aslot 4%positive (cl 0)))
+                    (Ssequence (Sset 3%positive
+                       (Ebinop Oadd (Etempvar 4%positive tptr) (cl 2) tptr))
+                       (Ssequence Sskip (Sset 6%positive eb)))) in *.
+    set (psbody := Ssequence (Sset 4%positive psc)
+                     (Ssequence (Sset 5%positive (ArrayCopy.aslot 4%positive (cl 1)))
+                        (Sifthenelse (Ebinop Oeq (Etempvar 5%positive tulong) (cl 0) tint)
+                           (Ssequence Sskip (Sset 6%positive pbad))
+                           pcons))) in *.
+    assert (Hmon: mon_ok (uei_top "List" psc plbrs (Sskip, pbad) pg)
+                    (psbody, Etempvar 6%positive tvalp)
+                    (mkgenerator 7%positive
+                       [(6%positive, tvalp); (5%positive, tulong); (4%positive, tvalp)])).
+    { rewrite uei_top_list. unfold ccuei. eexists. reflexivity. }
+    assert (Hev: eval_expr ge empty_env ple m psc (Vptr b (Ptrofs.repr q)))
+      by (apply eval_Etempvar; apply PTree.gss).
+    pose proof (LowerClightCorrect.val_rel_hit reg ge uei_top inv_top m "List" "Cons" [h; t]
+                  (Vptr b (Ptrofs.repr q)) GREL m (mem_incr_refl m)) as HIT.
+    destruct (HIT 4%positive psc plbrs [] [] pbinds Sskip eb Sskip pbad pg psbody
+                (Etempvar 6%positive tvalp) _ ple Hmon Hev eq_refl (Forall_nil _)
+                eq_refl ltac:(simpl; unfold Int.max_signed; simpl; lia)
+                ltac:(simpl; repeat constructor; simpl; intuition discriminate)
+                ltac:(intros i Hi; simpl in Hi; unfold pg, Plt;
+                      destruct Hi as [<-|[<-|F]]; [simpl; lia | simpl; lia | contradiction])
+                (Ple_refl _))
+      as (ws & le0 & Hws & Hbind & Hfr0 & Hsim).
+    inversion Hws as [|h0 w0 t0 ws1 Hgh Hws1]; subst.
+    inversion Hws1 as [|t1 w1 ? ws2 Hgt Hws2]; subst.
+    inversion Hws2; subst.
+    inversion Hbind as [|bd0 u0 bds0 us0 Hb0 Hbind1]; subst.
+    inversion Hbind1 as [|bd1 u1 bds1 us1 Hb1 Hbind2]; subst.
+    simpl in Hb0, Hb1.
+    exists w0, w1, le0.
+    split; [exact Hgh|]. split; [exact Hgt|].
+    split; [exact Hb0|]. split; [exact Hb1|].
+    intros x' Hevx.
+    destruct (Hsim le0 m x' ltac:(apply exec_Sskip) Hevx
+                ltac:(apply LowerClightCorrect.le_incr_refl))
+      as (le'' & Hexec & Hevres & _).
+    destruct (exec_seq_inv _ _ _ _ _ _ _ Hexec) as (leA & mA & HexA & HrestA).
+    destruct (exec_set_inv _ _ _ _ _ _ _ HexA) as (v0 & Hev0 & HleA & HmA).
+    subst leA mA.
+    apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hev0.
+    unfold ple in Hev0. rewrite PTree.gss in Hev0. injection Hev0 as Hev0. subst v0.
+    destruct (exec_seq_inv _ _ _ _ _ _ _ HrestA) as (leB & mB & HexB & Hite).
+    destruct (exec_set_inv _ _ _ _ _ _ _ HexB) as (v1 & Hev1 & HleB & HmB).
+    subst leB mB.
+    destruct (exec_ite_inv _ _ _ _ _ _ _ _ _ Hite) as (vc & bb & Hevc & Hbv & Harm).
+    destruct bb.
+    - exfalso.
+      destruct (exec_seq_inv _ _ _ _ _ _ _ Harm) as (leC & mC & HskC & HsetC).
+      destruct (exec_skip_inv _ _ _ _ _ HskC) as [HC1 HC2]. subst leC mC.
+      destruct (exec_set_inv _ _ _ _ _ _ _ HsetC) as (vb & Hevb & _ & _).
+      apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hevb.
+      rewrite PTree.gso in Hevb by discriminate.
+      rewrite PTree.gso in Hevb by discriminate.
+      unfold ple in Hevb. rewrite PTree.gso in Hevb by discriminate.
+      rewrite PTree.gempty in Hevb. discriminate Hevb.
+    - destruct (exec_seq_inv _ _ _ _ _ _ _ Harm) as (leD & mD & HsetH & HrestD).
+      destruct (exec_set_inv _ _ _ _ _ _ _ HsetH) as (wh & Hevh & HleD & HmD).
+      subst leD mD.
+      assert (Hp4: (PTree.set 5%positive v1
+                      (PTree.set 4%positive (Vptr b (Ptrofs.repr q)) ple)) ! 4%positive
+                   = Some (Vptr b (Ptrofs.repr q)))
+        by (rewrite PTree.gso by discriminate; apply PTree.gss).
+      pose proof (eval_aslot_inv _ m 4%positive b (Ptrofs.repr q) 0 wh Hp4
+                    ltac:(lia) Hevh) as Hload.
+      rewrite ArrayCopy.ptrofs_add_repr in Hload.
+      replace (q + 8 * 0)%Z with q in Hload by lia.
+      rewrite (Ptrofs.unsigned_repr q) in Hload by lia.
+      destruct (exec_seq_inv _ _ _ _ _ _ _ HrestD) as (leE & mE & HsetT & HrestE).
+      destruct (exec_set_inv _ _ _ _ _ _ _ HsetT) as (wt & Hevt & HleE & HmE).
+      subst leE mE.
+      assert (Hp4': (PTree.set 2%positive wh
+                       (PTree.set 5%positive v1
+                          (PTree.set 4%positive (Vptr b (Ptrofs.repr q)) ple))) ! 4%positive
+                    = Some (Vptr b (Ptrofs.repr q)))
+        by (rewrite PTree.gso by discriminate; exact Hp4).
+      pose proof (eval_ptr_add_inv _ m 4%positive b (Ptrofs.repr q) 2 wt Hp4'
+                    ltac:(lia) Hevt) as Hwt.
+      rewrite ArrayCopy.ptrofs_add_repr in Hwt.
+      replace (q + 8 * 2)%Z with (q + 16)%Z in Hwt by lia.
+      subst wt.
+      destruct (exec_seq_inv _ _ _ _ _ _ _ HrestE) as (leF & mF & HskF & HsetR).
+      destruct (exec_skip_inv _ _ _ _ _ HskF) as [HF1 HF2]. subst leF mF.
+      destruct (exec_set_inv _ _ _ _ _ _ _ HsetR) as (vr & Hevr & HleR & HmR).
+      subst le''.
+      apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hevres.
+      rewrite PTree.gss in Hevres. injection Hevres as Hevres. subst vr.
+      exists wh, (PTree.set 3%positive (Vptr b (Ptrofs.repr (q + 16)))
+                    (PTree.set 2%positive wh
+                       (PTree.set 5%positive v1
+                          (PTree.set 4%positive (Vptr b (Ptrofs.repr q)) ple)))).
+      split; [exact Hload|].
+      split; [rewrite PTree.gso by discriminate; apply PTree.gss|].
+      split; [apply PTree.gss|].
+      exact Hevr.
+  Qed.
+
+  Lemma grel_list_inv: forall es m v x,
+      list_elems v = Some es -> grel m v x -> list_at m v x.
+  Proof.
+    assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
+    induction es as [|e es IH]; intros m v x Hle GREL.
+    - destruct (list_elems_inv v [] Hle) as [[Hv _] | (h & t & es' & _ & Hbad & _)];
+        [|discriminate Hbad].
+      subst v.
+      destruct (proj1 (inv_top_list m "Nil" [] x)
+                  (LowerClightCorrect.val_rel_open reg ge uei_top inv_top m _ x GREL))
+        as (b & q & es0 & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & _).
+      injection Hle0 as Hle0. subst es0. subst x.
+      exists b, q, (@nil S.value), (@nil val).
+      split; [reflexivity|]. split; [reflexivity|]. split; [exact Hq0|].
+      split; [exact Hfit|].
+      apply cae_nil.
+      + replace (q + 16 * Z.of_nat (Datatypes.length (@nil S.value)))%Z with q in Hterm
+          by (simpl; lia). exact Hterm.
+      + pose proof (Hlen 0%nat ltac:(simpl; lia)) as H0.
+        replace (q + 16 * Z.of_nat 0 + 8)%Z with (q + 8)%Z in H0 by lia.
+        replace (Datatypes.length (@nil S.value) - 0)%nat with 0%nat in H0 by (simpl; lia).
+        exact H0.
+    - destruct (list_elems_inv v (e :: es) Hle)
+        as [[_ Hbad] | (h & t & es' & Hv & Hees & Het)]; [discriminate Hbad|].
+      injection Hees as Hhe Hese. subst h es'. subst v.
+      destruct (proj1 (inv_top_list m "Cons" [e; t] x)
+                  (LowerClightCorrect.val_rel_open reg ge uei_top inv_top m _ x GREL))
+        as (b & q & es0 & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & Hwds).
+      rewrite Hle in Hle0. injection Hle0 as Hle0. subst es0. subst x.
+      change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
+      rewrite Nat2Z.inj_succ in Hfit.
+      assert (Hqb: (q + 16 <= Ptrofs.max_unsigned)%Z) by lia.
+      destruct (probe_cons m e t b q (Etempvar 2%positive tvalp) Hq0 Hqb GREL)
+        as (w0 & w1 & le0 & Hgh & Hgt & Hb0 & Hb1 & Hbridge).
+      destruct (Hbridge w0 ltac:(apply eval_Etempvar; exact Hb0))
+        as (wh & le3 & Hload & Hle32 & _ & Hevr).
+      apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hevr.
+      rewrite Hle32 in Hevr. injection Hevr as Hevr. subst wh.
+      destruct (probe_cons m e t b q (Etempvar 3%positive tvalp) Hq0 Hqb GREL)
+        as (u0 & u1 & le0' & Hgh' & Hgt' & Hb0' & Hb1' & Hbridge').
+      destruct (Hbridge' u1 ltac:(apply eval_Etempvar; exact Hb1'))
+        as (wh' & le3' & _ & _ & Hle33 & Hevr').
+      apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hevr'.
+      rewrite Hle33 in Hevr'. injection Hevr' as Hevr'. subst u1.
+      destruct (IH m t (Vptr b (Ptrofs.repr (q + 16))) Het Hgt')
+        as (b' & q' & es1 & xs1 & Hle1 & Hx1 & Hq1 & Hfit1 & Hae1).
+      rewrite Het in Hle1. injection Hle1 as Hle1. subst es1.
+      injection Hx1 as Hxb Hxq. subst b'.
+      assert (Hqq: q' = (q + 16)%Z).
+      { change (Ptrofs.unsigned (Ptrofs.repr (q + 16)) = Ptrofs.unsigned (Ptrofs.repr q'))
+          in Hxq.
+        rewrite !Ptrofs.unsigned_repr in Hxq by lia. symmetry; exact Hxq. }
+      subst q'.
+      exists b, q, (e :: es), (w0 :: xs1).
+      split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|].
+      split; [change (Datatypes.length (e :: es)) with (S (Datatypes.length es));
+              rewrite Nat2Z.inj_succ; lia|].
+      eapply cae_cons.
+      + exact Hload.
+      + pose proof (Hlen 0%nat ltac:(simpl; lia)) as H0.
+        replace (q + 16 * Z.of_nat 0 + 8)%Z with (q + 8)%Z in H0 by lia.
+        change (Datatypes.length (e :: es) - 0)%nat with (S (Datatypes.length es)) in H0.
+        exact H0.
+      + exact Hgh.
+      + exact Hae1.
+  Qed.
+
+  Lemma uci_correct:
+    forall t c exs g s re g',
+      mon_ok (ccuci reg t c exs g) (s, re) g' ->
+      (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (grel m) vs xs ->
+        forall argtypes,
+          S.has_constructor reg t c argtypes ->
+          Forall2 S.value_has_type vs argtypes ->
+          Forall (S.wf_value reg) vs ->
+          array_alloc_ok t c vs ->
+        exists le' m' x,
+          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+          mem_incr m m' /\
+          eval_expr ge empty_env le' m' re x /\
+          grel m' (S.VConstr t c vs) x /\
+          Ple (gen_next g) (gen_next g') /\
+          LowerClightCorrect.le_incr (gen_next g) le le' /\
+          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+  Proof.
+    intros t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf Halloc.
     destruct (String.eqb t "List") eqn:EList.
     - apply String.eqb_eq in EList; subst t.
-      exact (uei_list_miss scrut_e lbrs sd def_e g sbody res_e g' le m c vs vk v nbody
-               Hmon Hevscrut Hvrk Hmiss Hnb Hdefault).
-    - destruct (String.eqb t "Bool" || String.eqb t "Char")%bool eqn:EBC.
-      + unfold ccuei in Hmon. rewrite EBC in Hmon.
+      destruct (list_ctor c argtypes Hhc) as [[Ec Eat]|[Ec Eat]]; subst c argtypes.
+      + inversion Hwt; subst. inversion Hvr; subst. inversion Hflds; subst.
+        destruct (uci_nil_correct g s re g' le m Hmon)
+          as (le' & m' & x & Hexec & Hincr & Hev & Hla & Hple & Hfr & Hri).
+        exists le', m', x.
+        split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
+        split; [eapply list_at_grel; [reflexivity | exact Hla]|].
+        split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
+      + inversion Hwt as [|hv ? vs1 ? Hhvt Hwt2]; subst.
+        inversion Hwt2 as [|tv ? vs2 ? Htvt Hwt3]; subst.
+        inversion Hwt3; subst.
+        inversion Hvr as [|hv3 hx xs1 ? Hhvr Hvr2]; subst.
+        inversion Hvr2 as [|tv3 tx xs2 ? Htvr Hvr3]; subst.
+        inversion Hvr3; subst.
+        inversion Hflds as [|he hx2 es1 ? Hhe_ Hflds2]; subst.
+        inversion Hflds2 as [|te tx2 es2 ? Hte_ Hflds3]; subst.
+        inversion Hflds3; subst.
+        destruct Hhe_ as [Htyhe Hhe]. destruct Hte_ as [Htyte Hte].
+        inversion Htvt as [tt0 tc0 targs0 Hvht |]; subst.
+        destruct (proj1 (inv_top_list m tc0 targs0 tx)
+                    (LowerClightCorrect.val_rel_open reg ge uei_top inv_top m _ tx Htvr))
+          as (bt & qt & est & Hest & _).
+        pose proof (grel_list_inv est m _ tx Hest Htvr) as Htla.
+        destruct (uci_cons_correct he te hv (S.VConstr "List" tc0 targs0) hx tx
+                    g s re g' le m Hmon Htyhe Hhe Htyte Hte Hhvr Htla Hhvt Htvt Halloc)
+          as (le' & m' & x & Hexec & Hincr & Hev & Hla & Hple & Hfr & Hri).
+        exists le', m', x.
+        split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
+        split.
+        { destruct Hla as (bb & qq & ess & xss & Hless & Hrest).
+          eapply list_at_grel;
+            [exact Hless | exists bb, qq, ess, xss; split; [exact Hless | exact Hrest]]. }
+        split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
+    - assert (HtL: t <> "List") by (apply String.eqb_neq; exact EList).
+      destruct (String.eqb t "Bool") eqn:EBool.
+      + apply String.eqb_eq in EBool; subst t.
+        unfold ccuci in Hmon.
+        replace (String.eqb "Bool" "Bool" || String.eqb "Bool" "Char")%bool with true in Hmon
+          by reflexivity.
+        eapply LowerClightChar.uci_bool; eauto.
+      + assert (HtB: t <> "Bool") by (apply String.eqb_neq; exact EBool).
         destruct (String.eqb t "Char") eqn:EChar.
         * apply String.eqb_eq in EChar; subst t.
-          exact (uei_char_miss reg ge Hbool_false Hbool_true cdec arel
-                   ccdec_char carel_char_sound
-                   scrut_e lbrs sd def_e g sbody res_e g' Hmon le m c vs vk v nbody
-                   Hevscrut Hvrk Hmiss Hnb Hdefault).
-        * destruct (String.eqb t "Bool") eqn:EBool.
-          { apply String.eqb_eq in EBool; subst t.
-            exact (uei_bool_miss reg ge tags_lt Hbool_false Hbool_true cdec arel
-                     ccdec_bool carel_bool_sound
-                     scrut_e lbrs sd def_e g sbody res_e g' Hmon le m c vs vk v nbody
-                     Hevscrut Hvrk Hmiss Hnb Hdefault). }
-          { simpl in EBC. discriminate EBC. }
-      + unfold ccuei in Hmon. rewrite EBC in Hmon. rewrite EList in Hmon.
-        assert (Hleaf: cdec (S.VConstr t c vs) = false)
-          by (simpl; rewrite EBC, EList; reflexivity).
-        exact (LowerClightDefault.uei_miss reg ge Hptr64 cdec arel tags_lt
-                 t scrut_e lbrs sd def_e g sbody res_e g' Hmon le m c vs vk v nbody
-                 Hevscrut Hvrk Hleaf Hmiss Hnb Hdefault).
+          unfold ccuci in Hmon.
+          replace (String.eqb "Char" "Bool" || String.eqb "Char" "Char")%bool with true in Hmon
+            by reflexivity.
+          eapply LowerClightChar.uci_char; eauto.
+        * assert (HtC: t <> "Char") by (apply String.eqb_neq; exact EChar).
+          unfold ccuci in Hmon. rewrite EBool, EChar, EList in Hmon.
+          replace (false || false)%bool with false in Hmon by reflexivity.
+          destruct (LowerClightDefault.uci_correct reg ge Hptr64 uei_top inv_top malloc_link
+                      t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr)
+            as (le' & m' & x & Hexec & Hincr & Hev & Hbx & Hple & Hfr & Hri).
+          assert (Hinv2: forall m2, mem_incr m' m2 -> inv_top m2 (S.VConstr t c vs) x).
+          { intros m2 Hincr2. apply inv_top_default; try assumption.
+            eapply LowerClightDefault.concrete_rel_boxed_inv.
+            eapply LowerClightDefault.concrete_rel_incr; eassumption. }
+          exists le', m', x.
+          split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
+          split; [eapply LowerClightDefault.concrete_rel_grel; eauto|].
+          split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
+  Qed.
+
+  Lemma cuei_res_shape: forall t scrut_e lbrs def g sbody res_e g',
+      mon_ok (uei_top t scrut_e lbrs def g) (sbody, res_e) g' ->
+      exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
+  Proof.
+    intros t scrut_e lbrs def g sbody res_e g' Hmon.
+    destruct (String.eqb t "List") eqn:EL.
+    - apply String.eqb_eq in EL; subst t.
+      rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
+      apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
+      apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
+      apply bind_inv in Hmon as [rs [g3 [Ers Hmon]]]. apply gensym_inv in Ers as [Hrs Hg3].
+      apply ret_inv in Hmon as [Hsre Hg']. injection Hsre as Hsb Hre. subst res_e.
+      subst sv lv rs g1 g2 g3.
+      rewrite ?gen_next_mk in Hg'. rewrite Hg'. rewrite ?gen_next_mk.
+      eexists; split; [reflexivity|]. unfold Plt; lia.
+    - destruct (String.eqb t "Bool") eqn:EB.
+      + apply String.eqb_eq in EB; subst t.
+        rewrite uei_top_bool in Hmon. unfold LowerClightChar.cuei in Hmon.
+        replace (String.eqb "Bool" "Char") with false in Hmon by reflexivity.
+        replace (String.eqb "Bool" "Bool") with true in Hmon by reflexivity.
+        do 3 (monadInv Hmon; monadInv EQ). monadInv Hmon.
+        rewrite ?gen_next_mk. eexists; split; [reflexivity|]. unfold Plt; lia.
+      + destruct (String.eqb t "Char") eqn:EC.
+        * apply String.eqb_eq in EC; subst t.
+          rewrite uei_top_char in Hmon. unfold LowerClightChar.cuei in Hmon.
+          replace (String.eqb "Char" "Char") with true in Hmon by reflexivity.
+          do 3 (monadInv Hmon; monadInv EQ). monadInv Hmon.
+          rewrite ?gen_next_mk. eexists; split; [reflexivity|]. unfold Plt; lia.
+        * rewrite uei_top_default in Hmon
+            by (apply String.eqb_neq; assumption).
+          eapply LowerClightDefault.uei_res_shape; exact Hmon.
   Qed.
 
   Hypothesis constrs_small:
@@ -1505,7 +1605,7 @@ Section ArrayBackend.
         list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
         fn_body fn = Ssequence s (Sreturn (Some e)) /\
         mon_ok (bind_params xs g0) (params, rho) g1 /\
-        mon_ok (lower_exp fenv (ccuci reg) (ccuei reg) rho body g1) (s, e) g2 /\
+        mon_ok (lower_exp fenv (ccuci reg) uei_top rho body g1) (s, e) g2 /\
         typeof e = tvalp.
 
   Hypothesis Phi_wf:
@@ -1519,15 +1619,15 @@ Section ArrayBackend.
       fenv f = Some fid ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg array_alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
-      Forall2 (cval_rel m tvalp) vs vals ->
+      Forall (S.wf_value reg) vs ->
+      Forall2 (grel m) vs vals ->
       exists m' vres,
         has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
-          mem_incr m m' /\ cval_rel m' tvalp v vres.
+          mem_incr m m' /\ grel m' v vres.
 
   Definition forward_sim_array :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge array_alloc_ok (ccuci reg) (ccuei reg)
-      custom_funs
-      cval_rel cval_rel_incr cval_rel_casted constrs_small
-      uci_correct uei_correct_hit uei_correct_miss fun_compiled forward_sim_funcall_custom Phi_wf.
+    LowerClightCorrect.forward_sim reg fenv Phi ge array_alloc_ok (ccuci reg) uei_top inv_top
+      custom_funs constrs_small uci_correct cuei_res_shape
+      fun_compiled forward_sim_funcall_custom Phi_wf.
 
 End ArrayBackend.
