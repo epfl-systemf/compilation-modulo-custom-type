@@ -1,0 +1,27 @@
+(rule
+ (targets sort.c sort-char.c sort-char-array.c)
+ (action (run %{dep:../driver/compile.exe})))
+
+(rule
+ (targets sort.out)
+ (deps sort.c)
+ (action (run cc -std=c11 -ffreestanding -w sort.c -o sort.out)))
+
+(rule
+ (targets sort-char.out)
+ (deps sort-char.c)
+ (action (run cc -std=c11 -ffreestanding -w sort-char.c -o sort-char.out)))
+
+(rule
+ (targets sort-char-array.out)
+ (deps sort-char-array.c)
+ (action (run cc -std=c11 -ffreestanding -w sort-char-array.c -o sort-char-array.out)))
+
+(rule
+ (alias runc)
+ (deps sort.out sort-char.out sort-char-array.out)
+ (action
+  (progn
+   (system "./sort.out; echo \"[sort] ran, exit=$?\"")
+   (system "./sort-char.out; echo \"[sort-char] ran, exit=$?\"")
+   (system "./sort-char-array.out; echo \"[sort-char-array] ran, exit=$?\""))))

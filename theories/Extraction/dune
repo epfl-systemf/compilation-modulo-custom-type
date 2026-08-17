@@ -1,0 +1,20 @@
+(rocq.extraction
+ (prelude Extract)
+ (extracted_files
+  AST.ml AST.mli Archi.ml Archi.mli Ascii.ml Ascii.mli
+  BinInt.ml BinInt.mli BinNat.ml BinNat.mli BinNums.ml BinNums.mli
+  BinPos.ml BinPos.mli Binary.ml Binary.mli Bits.ml Bits.mli
+  Clight.ml Clight.mli Cop.ml Cop.mli Coqlib.ml Coqlib.mli
+  Csyntax.ml Csyntax.mli Ctypes.ml Ctypes.mli Datatypes.ml Datatypes.mli
+  Extract.ml Extract.mli Floats.ml Floats.mli IntDef.ml IntDef.mli
+  Integers.ml Integers.mli ListDef.ml ListDef.mli Maps.ml Maps.mli
+  NatDef.ml NatDef.mli PosDef.ml PosDef.mli SortCompile.ml SortCompile.mli
+  SpecFloat.ml SpecFloat.mli Specif.ml Specif.mli String0.ml String0.mli
+  Values.ml Values.mli ZArith_dec.ml ZArith_dec.mli Zbits.ml Zbits.mli
+  Zpower.ml Zpower.mli)
+ (theories Stdlib Flocq MenhirLib compcert stdpp Source Compiler Demo))
+
+(library
+ (name extracted)
+ (wrapped false)
+ (flags (:standard -w -a)))
