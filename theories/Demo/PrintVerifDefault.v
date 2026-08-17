@@ -69,7 +69,7 @@ Proof.
   assert (0 <= 2 ^ Z.of_nat k)%Z by (apply Z.pow_nonneg; lia). nia.
 Qed.
 
-Lemma psum_charval: forall a, psum a 8 = LowerClightChar.charval SP.reg (c2v a).
+Lemma psum_charval: forall a, psum a 8 = LowerClightChar.charval (c2v a).
 Proof.
   intros [a0 a1 a2 a3 a4 a5 a6 a7].
   destruct a0, a1, a2, a3, a4, a5, a6, a7; vm_compute; reflexivity.
@@ -316,7 +316,7 @@ Axiom printf_int_spec: forall (ge: genv) vfmt n m,
 
 Definition dchar_event (a: ascii) : event :=
   Event_syscall "printf"
-    (EVint (Int.repr (LowerClightChar.charval SP.reg (c2v a))) :: nil)
+    (EVint (Int.repr (LowerClightChar.charval (c2v a))) :: nil)
     (EVint Int.zero).
 
 (* print_char exactly as clightgen emits it, except printf is typed as *)

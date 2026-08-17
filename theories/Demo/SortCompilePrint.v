@@ -64,13 +64,13 @@ Section PrintRel.
       <-> LowerClightDefault.boxed_inv SP.reg m (S.VConstr "List" c vs) x.
   Hypothesis inv_top_char: forall m c vs x,
       inv_top m (S.VConstr "Char" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (S.VConstr "Char" c vs))).
+      <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
   Notation cval_rel := (LowerClightCorrect.val_rel SP.reg ge uei_top inv_top).
 
   Lemma char_val: forall m c vs x,
     cval_rel m (S.VConstr "Char" c vs) x ->
-    x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (S.VConstr "Char" c vs))).
+    x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
   Proof.
     intros m c vs x H.
     exact (proj1 (inv_top_char m c vs x)
@@ -729,7 +729,7 @@ Module CharPrint.
 
   Definition prog: res Clight.program :=
     build_program_ex fenv 100%positive
-      (LowerClightChar.cuci SP.reg) SortCompile.Char.uei_top
+      (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top
       custom_funs extra_defs 27%positive Phi'.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
@@ -749,6 +749,53 @@ Module CharPrint.
       Genv.find_funct ge (Vptr b Ptrofs.zero) =
         Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
   Proof. eexists; split; vm_compute; reflexivity. Qed.
+
+  Lemma inner_res_shape: forall t scrut_e lbrs def g sbody res_e g',
+      mon_ok (SortCompile.Char.inner_uei t scrut_e lbrs def g) (sbody, res_e) g' ->
+      exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
+  Proof.
+    intros t scrut_e lbrs def g sbody res_e g' Hmon.
+    eapply LowerClightDefault.uei_res_shape; exact Hmon.
+  Qed.
+
+  Lemma inner_uci_correct:
+    forall t c exs g s re g',
+      t <> "Bool" -> t <> "Char" ->
+      mon_ok (SortCompile.Char.inner_uci t c exs g) (s, re) g' ->
+      (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (LowerClightCorrect.val_rel SP.reg ge SortCompile.Char.uei_top SortCompile.Char.inv_top m) vs xs ->
+        forall argtypes,
+          S.has_constructor SP.reg t c argtypes ->
+          Forall2 S.value_has_type vs argtypes ->
+          Forall (S.wf_value SP.reg) vs ->
+          True ->
+        exists le' m' x,
+          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+          mem_incr m m' /\
+          eval_expr ge empty_env le' m' re x /\
+          LowerClightCorrect.val_rel SP.reg ge SortCompile.Char.uei_top SortCompile.Char.inv_top m' (S.VConstr t c vs) x /\
+          Ple (gen_next g) (gen_next g') /\
+          LowerClightCorrect.le_incr (gen_next g) le le' /\
+          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+  Proof.
+    intros t c exs g s re g' HtB HtC Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf _.
+    destruct (LowerClightDefault.uci_correct SP.reg ge Hptr64 SortCompile.Char.uei_top SortCompile.Char.inv_top malloc_link
+                t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr)
+      as (le' & m' & x & Hexec & Hincr & Hev & Hbx & Hple & Hfr & Hri).
+    assert (Hinv2: forall m2, mem_incr m' m2 -> SortCompile.Char.inv_top m2 (VConstr t c vs) x).
+    { intros m2 Hincr2. apply SortCompile.Char.inv_top_default; try assumption.
+      eapply LowerClightDefault.concrete_rel_boxed_inv.
+      eapply LowerClightDefault.concrete_rel_incr; eassumption. }
+    exists le', m', x.
+    split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
+    split; [eapply LowerClightDefault.concrete_rel_grel;
+            eauto using Hptr64, SortCompile.tags_lt, SortCompile.Char.uei_top_default|].
+    split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
+  Qed.
 
   Lemma printf_link:
     exists bpf, Genv.find_symbol ge _printf = Some bpf /\
@@ -813,7 +860,7 @@ Module CharPrint.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg) SortCompile.Char.uei_top rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
     intros f fid xs body tlab Hf Hfind Hl. unfold fenv in Hf.
@@ -830,12 +877,13 @@ Module CharPrint.
   Qed.
 
   Definition forward_sim_sort_char_print :=
-    LowerClightChar.forward_sim_char SP.reg fenv Phi' ge Hptr64 malloc_link
-      SortCompile.tags_lt SortCompile.Char.Bool_reg SortCompile.Char.Char_reg
-      SortCompile.Char.Hbool_false SortCompile.Char.Hbool_true
+    LowerClightChar.forward_sim_char SP.reg fenv Phi' ge Hptr64
+      SortCompile.Char.Bool_reg SortCompile.Char.Char_reg
+      SortCompile.Char.inner_uci SortCompile.Char.inner_uei
       SortCompile.Char.uei_top SortCompile.Char.uei_top_bool SortCompile.Char.uei_top_char
       SortCompile.Char.inv_top SortCompile.Char.inv_top_bool SortCompile.Char.inv_top_char
-      SortCompile.Char.uei_top_default SortCompile.Char.inv_top_default
+      SortCompile.Char.uei_top_default
+      inner_res_shape inner_uci_correct
       SortCompile.constrs_small
       custom_funs fun_compiled'
       (forward_sim_funcall_custom_all ge Hptr64 SortCompile.Char.uei_top

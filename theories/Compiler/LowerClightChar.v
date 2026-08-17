@@ -11,9 +11,9 @@ Module S := Calculus.
 Open Scope Z_scope.
 Open Scope string_scope.
 
-Definition cl (z: Z) : expr := Econst_long (Int64.repr z) tulong.
+Definition cl (z: Z): expr := Econst_long (Int64.repr z) tulong.
 
-Fixpoint pack_expr (es: list expr) : expr :=
+Fixpoint pack_expr (es: list expr): expr :=
   match es with
   | [] => cl 0
   | e :: rest =>
@@ -21,9 +21,11 @@ Fixpoint pack_expr (es: list expr) : expr :=
   end.
 
 Lemma pack_expr_typeof: forall es, typeof (pack_expr es) = tulong.
-Proof. intros es. destruct es; reflexivity. Qed.
+Proof.
+  intros es. destruct es; reflexivity.
+Qed.
 
-Fixpoint unpack_bits (cur: ident) (binds: list (S.var * ident)) : statement :=
+Fixpoint unpack_bits (cur: ident) (binds: list (S.var * ident)): statement :=
   match binds with
   | [] => Sskip
   | (_, id) :: rest =>
@@ -32,21 +34,33 @@ Fixpoint unpack_bits (cur: ident) (binds: list (S.var * ident)) : statement :=
            (unpack_bits cur rest))
   end.
 
-Definition cuci (reg: S.type_registry) (t: S.typename) (c: S.cname) : constr_impl :=
+Definition cboolval (c: S.cname): Z :=
+  if String.eqb c "True" then 1 else if String.eqb c "False" then 0 else 2.
+
+Lemma cboolval_bound: forall c, (0 <= cboolval c <= Int64.max_unsigned)%Z.
+Proof.
+  intros c. assert (HM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
+  unfold cboolval.
+  destruct (String.eqb c "True"); [lia|]. destruct (String.eqb c "False"); lia.
+Qed.
+
+Definition cuci (reg: S.type_registry) (inner_uci: S.typename -> S.cname -> constr_impl)
+  (t: S.typename) (c: S.cname): constr_impl :=
   fun exs =>
     if String.eqb t "Bool" then
       match exs with
       | [] => p <- gensym tvalp ;;
-              ret (Sset p (cl (Z.of_nat (tag reg "Bool" c))), Etempvar p tvalp)
+             ret (Sset p (cl (cboolval c)), Etempvar p tvalp)
       | _ => fail (msg "cuci: Bool constructors take no arguments")
       end
     else if String.eqb t "Char" then
-      if String.eqb c "MkChar" then
-        p <- gensym tvalp ;; ret (Sset p (pack_expr exs), Etempvar p tvalp)
-      else fail (msg "cuci: unknown Char constructor")
-    else LowerClightDefault.uci reg t c exs.
+           if String.eqb c "MkChar" then
+             p <- gensym tvalp ;; ret (Sset p (pack_expr exs), Etempvar p tvalp)
+           else fail (msg "cuci: unknown Char constructor")
+         else inner_uci t c exs.
 
-Definition cuei (reg: S.type_registry) (t: S.typename) : elim_impl :=
+Definition cuei (reg: S.type_registry) (inner_uei: S.typename -> elim_impl)
+  (t: S.typename): elim_impl :=
   fun scrut_e lbrs default_body =>
     if String.eqb t "Char" then
       sv  <- gensym tvalp ;;
@@ -62,15 +76,15 @@ Definition cuei (reg: S.type_registry) (t: S.typename) : elim_impl :=
                  end in
       ret (Ssequence (Sset sv scrut_e) arm, Etempvar res tvalp)
     else if String.eqb t "Bool" then
-      sv  <- gensym tvalp ;;
-      tg  <- gensym tulong ;;
-      res <- gensym tvalp ;;
-      ret (Ssequence (Sset sv scrut_e)
-             (Ssequence (Sset tg (Etempvar sv tulong))
-                (LowerClightDefault.cascade reg sv tg res "Bool" lbrs
-                   (LowerClightDefault.branch_arm sv res [] default_body))),
-           Etempvar res tvalp)
-    else LowerClightDefault.uei reg t scrut_e lbrs default_body.
+           sv  <- gensym tvalp ;;
+           tg  <- gensym tulong ;;
+           res <- gensym tvalp ;;
+           ret (Ssequence (Sset sv scrut_e)
+                  (Ssequence (Sset tg (Etempvar sv tulong))
+                     (LowerClightDefault.cascade sv tg res cboolval lbrs
+                        (LowerClightDefault.branch_arm sv res [] default_body))),
+               Etempvar res tvalp)
+         else inner_uei t scrut_e lbrs default_body.
 
 Section CharCorrect.
 
@@ -78,48 +92,82 @@ Section CharCorrect.
   Variable fenv: S.var -> option ident.
   Variable Phi: S.fundefs.
   Variable ge: genv.
+
   Hypothesis Hptr64: Archi.ptr64 = true.
   Hypothesis malloc_link:
     exists b, Genv.find_symbol ge _malloc = Some b /\
-      Genv.find_funct ge (Vptr b Ptrofs.zero)
-        = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
+           Genv.find_funct ge (Vptr b Ptrofs.zero)
+           = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
   Hypothesis tags_lt: forall t c, (Z.of_nat (tag reg t c) < Int64.modulus)%Z.
-  Hypothesis Bool_reg:
-    S.lookup_type reg "Bool" = Some [("False", []); ("True", [])].
-  Hypothesis Char_reg:
-    S.lookup_type reg "Char" = Some [("MkChar", repeat "Bool" 8%nat)].
-  Hypothesis Hbool_false: tag reg "Bool" "False" = 0%nat.
-  Hypothesis Hbool_true:  tag reg "Bool" "True"  = 1%nat.
+  Hypothesis Bool_reg: S.lookup_type reg "Bool" = Some [("False", []); ("True", [])].
+  Hypothesis Char_reg: S.lookup_type reg "Char" = Some [("MkChar", repeat "Bool" 8%nat)].
 
-  Inductive is_boolv : S.value -> Prop :=
+  Lemma tag_bool_unknown: forall c,
+      c <> "False" -> c <> "True" -> tag reg "Bool" c = num_constructors reg.
+  Proof.
+    intros c H1 H2. unfold tag.
+    erewrite fresh_tag_aux_none; [reflexivity | exact Bool_reg |].
+    simpl.
+    destruct (String.eqb c "False") eqn:E1;
+      [apply String.eqb_eq in E1; contradiction|].
+    destruct (String.eqb c "True") eqn:E2;
+      [apply String.eqb_eq in E2; contradiction|].
+    reflexivity.
+  Qed.
+
+  Lemma cboolval_tag_eq: forall c1 c2,
+      cboolval c1 = cboolval c2 -> tag reg "Bool" c1 = tag reg "Bool" c2.
+  Proof.
+    intros c1 c2 Heq. unfold cboolval in Heq.
+    destruct (String.eqb c1 "True") eqn:T1; destruct (String.eqb c2 "True") eqn:T2.
+    - apply String.eqb_eq in T1, T2; subst; reflexivity.
+    - destruct (String.eqb c2 "False"); discriminate Heq.
+    - destruct (String.eqb c1 "False"); discriminate Heq.
+    - destruct (String.eqb c1 "False") eqn:F1; destruct (String.eqb c2 "False") eqn:F2;
+        try discriminate Heq.
+      + apply String.eqb_eq in F1, F2; subst; reflexivity.
+      + apply String.eqb_neq in T1, T2, F1, F2.
+        rewrite (tag_bool_unknown c1) by assumption.
+        rewrite (tag_bool_unknown c2) by assumption. reflexivity.
+  Qed.
+
+  Lemma cboolval_tag_neq: forall c1 c2,
+      tag reg "Bool" c1 <> tag reg "Bool" c2 -> cboolval c1 <> cboolval c2.
+  Proof. intros c1 c2 Hne Heq. apply Hne. apply cboolval_tag_eq. exact Heq. Qed.
+
+  Inductive is_boolv: S.value -> Prop :=
   | isb_false : is_boolv (S.VConstr "Bool" "False" [])
   | isb_true  : is_boolv (S.VConstr "Bool" "True" []).
 
-  Definition boolval (v: S.value) : Z :=
+  Definition boolval (v: S.value): Z :=
     match v with
-    | S.VConstr "Bool" c _ => Z.of_nat (tag reg "Bool" c)
+    | S.VConstr "Bool" c _ => cboolval c
     | _ => 0
     end.
 
-  Fixpoint packbits (bs: list S.value) : Z :=
+  Fixpoint packbits (bs: list S.value): Z :=
     match bs with
     | [] => 0
     | b :: rest => boolval b + 2 * packbits rest
     end.
 
-  Definition charval (v: S.value) : Z :=
+  Definition charval (v: S.value): Z :=
     match v with
     | S.VConstr "Char" "MkChar" bs => packbits bs
     | _ => 0
     end.
 
-  Definition is_charv (v: S.value) : Prop :=
+  Definition is_charv (v: S.value): Prop :=
     exists bs, v = S.VConstr "Char" "MkChar" bs /\
-               Forall is_boolv bs /\ (length bs <= 64)%nat.
+            Forall is_boolv bs /\ (length bs <= 64)%nat.
+
+  Variable inner_uci: S.typename -> S.cname -> constr_impl.
+  Variable inner_uei: S.typename -> elim_impl.
+  Variable inner_inv: mem -> S.value -> val -> Prop.
 
   Variable uei_top: S.typename -> elim_impl.
-  Hypothesis uei_top_bool: uei_top "Bool" = cuei reg "Bool".
-  Hypothesis uei_top_char: uei_top "Char" = cuei reg "Char".
+  Hypothesis uei_top_bool: uei_top "Bool" = cuei reg inner_uei "Bool".
+  Hypothesis uei_top_char: uei_top "Char" = cuei reg inner_uei "Char".
 
   Variable inv_top: mem -> S.value -> val -> Prop.
   Hypothesis inv_top_bool: forall m c vs x,
@@ -132,27 +180,37 @@ Section CharCorrect.
   Notation grel := (LowerClightCorrect.val_rel reg ge uei_top inv_top).
 
   Lemma casted_long: forall n, val_casted (Vlong n) tvalp.
-  Proof. intros n. apply val_casted_long_ptr; exact Hptr64. Qed.
+  Proof.
+    intros n. apply val_casted_long_ptr; exact Hptr64.
+  Qed.
 
   Lemma sem_add_ulong: forall (m: mem) a b,
       sem_binary_operation ge Oadd (Vlong a) tulong (Vlong b) tulong m
       = Some (Vlong (Int64.add a b)).
-  Proof. intros. reflexivity. Qed.
+  Proof.
+    intros. reflexivity.
+  Qed.
 
   Lemma sem_mul_ulong: forall (m: mem) a b,
       sem_binary_operation ge Omul (Vlong a) tulong (Vlong b) tulong m
       = Some (Vlong (Int64.mul a b)).
-  Proof. intros. reflexivity. Qed.
+  Proof.
+    intros. reflexivity.
+  Qed.
 
   Lemma sem_mod_ulong: forall (m: mem) a,
       sem_binary_operation ge Omod (Vlong a) tulong (Vlong (Int64.repr 2)) tulong m
       = Some (Vlong (Int64.modu a (Int64.repr 2))).
-  Proof. intros. reflexivity. Qed.
+  Proof.
+    intros. reflexivity.
+  Qed.
 
   Lemma sem_div_ulong: forall (m: mem) a,
       sem_binary_operation ge Odiv (Vlong a) tulong (Vlong (Int64.repr 2)) tulong m
       = Some (Vlong (Int64.divu a (Int64.repr 2))).
-  Proof. intros. reflexivity. Qed.
+  Proof.
+    intros. reflexivity.
+  Qed.
 
   Lemma add_repr64: forall a b,
       Int64.add (Int64.repr a) (Int64.repr b) = Int64.repr (a + b).
@@ -206,13 +264,13 @@ Section CharCorrect.
 
   Lemma boolval_01: forall b, is_boolv b -> boolval b = 0%Z \/ boolval b = 1%Z.
   Proof.
-    intros b Hb. destruct Hb; unfold boolval.
-    - rewrite Hbool_false. left; reflexivity.
-    - rewrite Hbool_true. right; reflexivity.
+    intros b Hb. destruct Hb; unfold boolval; auto.
   Qed.
 
   Lemma packbits_cons: forall b bs, packbits (b :: bs) = boolval b + 2 * packbits bs.
-  Proof. reflexivity. Qed.
+  Proof.
+    reflexivity.
+  Qed.
 
   Lemma packbits_bound: forall bs,
       Forall is_boolv bs ->
@@ -240,12 +298,14 @@ Section CharCorrect.
   Lemma find_lbr_cons: forall c' binds' se' r c,
       find_lbr ((c', binds', se') :: r) c
       = if String.eqb c c' then Some (binds', se') else find_lbr r c.
-  Proof. reflexivity. Qed.
+  Proof.
+    intros. reflexivity.
+  Qed.
 
   Lemma find_lbr_hit:
     forall (t0: S.typename)
-           (l pre post: list (S.cname * list (S.var * ident) * (statement * expr)))
-           (c: S.cname) (binds: list (S.var * ident)) (body: statement * expr),
+      (l pre post: list (S.cname * list (S.var * ident) * (statement * expr)))
+      (c: S.cname) (binds: list (S.var * ident)) (body: statement * expr),
       l = (pre ++ (c, binds, body) :: post)%list ->
       Forall (fun lb => tag reg t0 (fst (fst lb)) <> tag reg t0 c) pre ->
       find_lbr l c = Some (binds, body).
@@ -262,8 +322,8 @@ Section CharCorrect.
 
   Lemma find_lbr_miss:
     forall (t0: S.typename)
-           (l: list (S.cname * list (S.var * ident) * (statement * expr)))
-           (c: S.cname),
+      (l: list (S.cname * list (S.var * ident) * (statement * expr)))
+      (c: S.cname),
       Forall (fun lb => tag reg t0 (fst (fst lb)) <> tag reg t0 c) l ->
       find_lbr l c = None.
   Proof.
@@ -278,7 +338,9 @@ Section CharCorrect.
 
   Lemma sem_cast_tvalp_tulong: forall (m: mem) n,
       sem_cast (Vlong n) tvalp tulong m = Some (Vlong n).
-  Proof. intros m n. reflexivity. Qed.
+  Proof.
+    intros m n. reflexivity.
+  Qed.
 
   Lemma sem_add_pack: forall (m: mem) a M,
       sem_binary_operation ge Oadd (Vlong (Int64.repr a)) tulong
@@ -293,7 +355,7 @@ Section CharCorrect.
 
   Lemma pack_expr_eval: forall (m: mem) le es bs,
       Forall2 (fun e b => typeof e = tvalp /\
-                 eval_expr ge empty_env le m e (Vlong (Int64.repr (boolval b)))) es bs ->
+                         eval_expr ge empty_env le m e (Vlong (Int64.repr (boolval b)))) es bs ->
       eval_expr ge empty_env le m (pack_expr es) (Vlong (Int64.repr (packbits bs))).
   Proof.
     intros m le es bs H. induction H as [|e b es' bs' [Hty He] Hrest IH].
@@ -322,8 +384,8 @@ Section CharCorrect.
       NoDup (map snd binds) ->
       exists le',
         Clight2.exec_stmt ge empty_env le m (unpack_bits cur binds) E0 le' m Out_normal /\
-        Forall2 (fun bd b => le' ! (snd bd) = Some (Vlong (Int64.repr (boolval b)))) binds bs /\
-        (forall j, ~ In j (map snd binds) -> j <> cur -> le' ! j = le ! j).
+          Forall2 (fun bd b => le' ! (snd bd) = Some (Vlong (Int64.repr (boolval b)))) binds bs /\
+          (forall j, ~ In j (map snd binds) -> j <> cur -> le' ! j = le ! j).
   Proof.
     induction binds as [|[x id] binds IH]; intros bs cur le m Hcur Hbool Hlen64 Hlen Hnin Hnd.
     - destruct bs; [|simpl in Hlen; discriminate].
@@ -380,7 +442,7 @@ Section CharCorrect.
 
   Lemma forall2_zip:
     forall (A B C: Type) (P: A -> C -> Prop) (Q: B -> C -> Prop) (R: A -> B -> Prop)
-           (la: list A) (lb: list B) (lc: list C),
+      (la: list A) (lb: list B) (lc: list C),
       Forall2 P la lc -> Forall2 Q lb lc ->
       (forall a b c, P a c -> Q b c -> R a b) -> Forall2 R la lb.
   Proof.
@@ -430,8 +492,7 @@ Section CharCorrect.
   Qed.
 
   Lemma boolv_tag: forall v,
-      is_boolv v -> exists c, v = S.VConstr "Bool" c [] /\
-                              boolval v = Z.of_nat (tag reg "Bool" c).
+      is_boolv v -> exists c, v = S.VConstr "Bool" c [] /\ boolval v = cboolval c.
   Proof. intros v Hb; inversion Hb; subst; eexists; split; reflexivity. Qed.
 
   Lemma forall2_map_r: forall (A B C: Type) (f: B -> C) (P: A -> C -> Prop) la lb,
@@ -439,19 +500,19 @@ Section CharCorrect.
   Proof. induction 1; simpl; constructor; assumption. Qed.
 
   Lemma bool_grel: forall m c,
-      grel m (S.VConstr "Bool" c []) (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))).
+      grel m (S.VConstr "Bool" c []) (Vlong (Int64.repr (boolval (S.VConstr "Bool" c [])))).
   Proof.
     intros m c.
     assert (Hcast: forall (le: temp_env) (mm: mem) i,
-               le ! i = Some (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))) ->
+               le ! i = Some (Vlong (Int64.repr (boolval (S.VConstr "Bool" c [])))) ->
                eval_expr ge empty_env le mm (Etempvar i tulong)
-                 (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))))
+                 (Vlong (Int64.repr (boolval (S.VConstr "Bool" c [])))))
       by (intros; apply eval_Etempvar; assumption).
     constructor; [apply casted_long| | |].
     - intros m2 Hincr. apply (proj2 (inv_top_bool m2 c [] _)). reflexivity.
     - intros m2 Hincr.
       intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
-             Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
+        Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
       subst lbrs. simpl in Hlenb. apply length_zero_iff_nil in Hlenb. subst binds.
       rewrite uei_top_bool in Hmon. unfold cuei in Hmon.
       replace (String.eqb "Bool" "Char") with false in Hmon by reflexivity.
@@ -461,11 +522,11 @@ Section CharCorrect.
       set (sv0 := gen_next g) in *.
       set (tg0 := Pos.succ (gen_next g)) in *.
       set (res0 := Pos.succ (Pos.succ (gen_next g))) in *.
-      set (le1 := PTree.set sv0 (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))) le) in *.
-      set (le2 := PTree.set tg0 (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))) le1) in *.
-      assert (Hsv1: le1 ! sv0 = Some (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))))
+      set (le1 := PTree.set sv0 (Vlong (Int64.repr (boolval (S.VConstr "Bool" c [])))) le) in *.
+      set (le2 := PTree.set tg0 (Vlong (Int64.repr (boolval (S.VConstr "Bool" c [])))) le1) in *.
+      assert (Hsv1: le1 ! sv0 = Some (Vlong (Int64.repr (boolval (S.VConstr "Bool" c [])))))
         by apply PTree.gss.
-      assert (Htg2: le2 ! tg0 = Some (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))))
+      assert (Htg2: le2 ! tg0 = Some (Vlong (Int64.repr (boolval (S.VConstr "Bool" c [])))))
         by apply PTree.gss.
       assert (Hexsv: Clight2.exec_stmt ge empty_env le m2 (Sset sv0 scrut_e) E0 le1 m2 Out_normal)
         by (apply exec_Sset; exact Hev).
@@ -487,8 +548,10 @@ Section CharCorrect.
         eapply LowerClightDefault.cascade_hit.
         - exact Htg2.
         - eapply Forall_impl; [|exact Hpre].
-          intros lb Hne. eapply LowerClightDefault.tageq_neq;
-            [exact tags_lt | apply not_eq_sym; exact Hne].
+          intros lb Hne. simpl in Hne.
+          apply LowerClightDefault.tagf_neq;
+            [ apply cboolval_bound | apply cboolval_bound
+            | apply cboolval_tag_neq; apply not_eq_sym; exact Hne ].
         - unfold LowerClightDefault.branch_arm.
           eapply exec_Sseq_E0; [apply exec_Sskip|].
           eapply exec_Sseq_E0; [exact Hexec|]. apply exec_Sset; exact Hev'. }
@@ -507,11 +570,11 @@ Section CharCorrect.
       set (sv0 := gen_next g) in *.
       set (tg0 := Pos.succ (gen_next g)) in *.
       set (res0 := Pos.succ (Pos.succ (gen_next g))) in *.
-      set (le1 := PTree.set sv0 (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))) le) in *.
-      set (le2 := PTree.set tg0 (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))) le1) in *.
-      assert (Hsv1: le1 ! sv0 = Some (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))))
+      set (le1 := PTree.set sv0 (Vlong (Int64.repr (cboolval c))) le) in *.
+      set (le2 := PTree.set tg0 (Vlong (Int64.repr (cboolval c))) le1) in *.
+      assert (Hsv1: le1 ! sv0 = Some (Vlong (Int64.repr (cboolval c))))
         by apply PTree.gss.
-      assert (Htg2: le2 ! tg0 = Some (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))))
+      assert (Htg2: le2 ! tg0 = Some (Vlong (Int64.repr (cboolval c))))
         by apply PTree.gss.
       assert (Hexsv: Clight2.exec_stmt ge empty_env le m2 (Sset sv0 scrut_e) E0 le1 m2 Out_normal)
         by (apply exec_Sset; exact Hev).
@@ -531,8 +594,9 @@ Section CharCorrect.
         eapply LowerClightDefault.cascade_miss.
         - exact Htg2.
         - eapply Forall_impl; [|exact Halldist].
-          intros lb Hne. eapply LowerClightDefault.tageq_neq;
-            [exact tags_lt | apply not_eq_sym; exact Hne].
+          intros lb Hne. apply LowerClightDefault.tagf_neq;
+            [ apply cboolval_bound | apply cboolval_bound
+            | apply cboolval_tag_neq; apply not_eq_sym; exact Hne ].
         - unfold LowerClightDefault.branch_arm.
           eapply exec_Sseq_E0; [apply exec_Sskip|].
           eapply exec_Sseq_E0; [exact Hexec|]. apply exec_Sset; exact Hev'. }
@@ -565,7 +629,7 @@ Section CharCorrect.
     - intros m2 Hincr. apply (proj2 (inv_top_char m2 "MkChar" bs _)). reflexivity.
     - intros m2 Hincr.
       intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
-             Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
+        Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
       subst lbrs.
       rewrite uei_top_char in Hmon. unfold cuei in Hmon.
       replace (String.eqb "Char" "Char") with true in Hmon by reflexivity.
@@ -649,7 +713,7 @@ Section CharCorrect.
 
   Lemma grel_bool_inv: forall m c x,
       grel m (S.VConstr "Bool" c []) x ->
-      x = Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c))).
+      x = Vlong (Int64.repr (boolval (S.VConstr "Bool" c []))).
   Proof.
     intros m c x Hrel.
     exact (proj1 (inv_top_bool m c [] x)
@@ -682,23 +746,25 @@ Section CharCorrect.
 
   Lemma uci_bool:
     forall c exs g s re g',
-      mon_ok (cuci reg "Bool" c exs g) (s, re) g' ->
+      mon_ok (cuci reg inner_uci "Bool" c exs g) (s, re) g' ->
       forall le m vs xs,
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                           forall le2 m2,
+                             le_incr (gen_next g) le le2 ->
+                             mem_incr m m2 ->
+                             eval_expr ge empty_env le2 m2 e x) exs xs ->
         Forall2 (grel m) vs xs ->
         forall argtypes,
           S.has_constructor reg "Bool" c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
-        exists le' m' x,
-          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
-          eval_expr ge empty_env le' m' re x /\
-          grel m' (S.VConstr "Bool" c vs) x /\
-          Ple (gen_next g) (gen_next g') /\
-          le_incr (gen_next g) le le' /\
-          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+              mem_incr m m' /\
+              eval_expr ge empty_env le' m' re x /\
+              grel m' (S.VConstr "Bool" c vs) x /\
+              Ple (gen_next g) (gen_next g') /\
+              le_incr (gen_next g) le le' /\
+              (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
     intros c exs g s re g' Hmon le m vs xs Hflds Hvr argtypes Hhc Hwt.
     destruct (bool_ctor c argtypes Hhc) as [Hc0 Hat0]. subst argtypes.
@@ -706,8 +772,8 @@ Section CharCorrect.
     unfold cuci in Hmon.
     replace (String.eqb "Bool" "Bool") with true in Hmon by reflexivity.
     monadInv Hmon. monadInv EQ. monadInv Hmon.
-    exists (PTree.set (gen_next g) (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))) le), m,
-           (Vlong (Int64.repr (Z.of_nat (tag reg "Bool" c)))).
+    exists (PTree.set (gen_next g) (Vlong (Int64.repr (cboolval c))) le), m,
+      (Vlong (Int64.repr (cboolval c))).
     split. { apply exec_Sset. unfold cl. apply eval_Econst_long. }
     split. { red; auto. }
     split. { apply eval_Etempvar. apply PTree.gss. }
@@ -719,24 +785,24 @@ Section CharCorrect.
 
   Lemma uci_char:
     forall c exs g s re g',
-      mon_ok (cuci reg "Char" c exs g) (s, re) g' ->
+      mon_ok (cuci reg inner_uci "Char" c exs g) (s, re) g' ->
       forall le m vs xs,
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                           forall le2 m2, le_incr (gen_next g) le le2 ->
+                                     mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
         Forall2 (grel m) vs xs ->
         forall argtypes,
           S.has_constructor reg "Char" c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
-        exists le' m' x,
-          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
-          eval_expr ge empty_env le' m' re x /\
-          grel m' (S.VConstr "Char" c vs) x /\
-          Ple (gen_next g) (gen_next g') /\
-          le_incr (gen_next g) le le' /\
-          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+              mem_incr m m' /\
+              eval_expr ge empty_env le' m' re x /\
+              grel m' (S.VConstr "Char" c vs) x /\
+              Ple (gen_next g) (gen_next g') /\
+              le_incr (gen_next g) le le' /\
+              (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
     intros c exs g s re g' Hmon le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf.
     destruct (char_ctor c argtypes Hhc) as [Hcmk Hat]. subst c argtypes.
@@ -750,16 +816,16 @@ Section CharCorrect.
     { apply Forall2_length in Hwt. rewrite repeat_length in Hwt. lia. }
     pose proof (fields_boolrepr m vs xs Hvr Hbools) as Hbr.
     assert (Hflds': Forall2 (fun e x => typeof e = tvalp /\
-                      eval_expr ge empty_env le m e x) exs xs).
+                                       eval_expr ge empty_env le m e x) exs xs).
     { eapply Forall2_impl; [|exact Hflds]. intros e0 x0 [Hty Hstab]. split; [exact Hty|].
       apply Hstab; [apply LowerClightCorrect.le_incr_refl | red; auto]. }
     assert (Hpack: Forall2 (fun e v => typeof e = tvalp /\
-                     eval_expr ge empty_env le m e (Vlong (Int64.repr (boolval v)))) exs vs).
+                                      eval_expr ge empty_env le m e (Vlong (Int64.repr (boolval v)))) exs vs).
     { eapply forall2_zip; [exact Hflds' | exact Hbr |].
       intros e0 v0 x0 [Hty Hev] Hx. subst x0. split; assumption. }
     pose proof (pack_expr_eval m le exs vs Hpack) as Hpackeval.
     exists (PTree.set (gen_next g) (Vlong (Int64.repr (packbits vs))) le), m,
-           (Vlong (Int64.repr (packbits vs))).
+      (Vlong (Int64.repr (packbits vs))).
     split. { apply exec_Sset. exact Hpackeval. }
     split. { red; auto. }
     split. { apply eval_Etempvar. apply PTree.gss. }
@@ -770,12 +836,40 @@ Section CharCorrect.
   Qed.
 
   Hypothesis uei_top_default:
-    forall t, t <> "Bool" -> t <> "Char" -> uei_top t = LowerClightDefault.uei reg t.
+    forall t, t <> "Bool" -> t <> "Char" -> uei_top t = inner_uei t.
 
   Hypothesis inv_top_default:
     forall m t c vs x, t <> "Bool" -> t <> "Char" ->
-      LowerClightDefault.boxed_inv reg m (S.VConstr t c vs) x ->
-      inv_top m (S.VConstr t c vs) x.
+                  inner_inv m (S.VConstr t c vs) x ->
+                  inv_top m (S.VConstr t c vs) x.
+
+  Hypothesis inner_res_shape: forall t scrut_e lbrs def g sbody res_e g',
+      mon_ok (inner_uei t scrut_e lbrs def g) (sbody, res_e) g' ->
+      exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
+
+  Hypothesis inner_uci_correct:
+    forall t c exs g s re g',
+      t <> "Bool" -> t <> "Char" ->
+      mon_ok (inner_uci t c exs g) (s, re) g' ->
+      (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                           forall le2 m2, le_incr (gen_next g) le le2 ->
+                                     mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (grel m) vs xs ->
+        forall argtypes,
+          S.has_constructor reg t c argtypes ->
+          Forall2 S.value_has_type vs argtypes ->
+          Forall (S.wf_value reg) vs ->
+          True ->
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+              mem_incr m m' /\
+              eval_expr ge empty_env le' m' re x /\
+              grel m' (S.VConstr t c vs) x /\
+              Ple (gen_next g) (gen_next g') /\
+              le_incr (gen_next g) le le' /\
+              (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
 
   Lemma cuei_res_shape: forall t scrut_e lbrs def g sbody res_e g',
       mon_ok (uei_top t scrut_e lbrs def g) (sbody, res_e) g' ->
@@ -796,33 +890,33 @@ Section CharCorrect.
         do 3 (monadInv Hmon; monadInv EQ). monadInv Hmon.
         rewrite ?gen_next_mk. eexists; split; [reflexivity|]. unfold Plt; lia.
       + rewrite uei_top_default in Hmon
-          by (apply String.eqb_neq; assumption).
-        eapply LowerClightDefault.uei_res_shape; exact Hmon.
+            by (apply String.eqb_neq; assumption).
+        eapply inner_res_shape; exact Hmon.
   Qed.
 
 
   Lemma uci_correct:
     forall t c exs g s re g',
-      mon_ok (cuci reg t c exs g) (s, re) g' ->
+      mon_ok (cuci reg inner_uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
       forall le m vs xs,
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                           forall le2 m2, le_incr (gen_next g) le le2 ->
+                                     mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
         Forall2 (grel m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
           True ->
-        exists le' m' x,
-          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
-          eval_expr ge empty_env le' m' re x /\
-          grel m' (S.VConstr t c vs) x /\
-          Ple (gen_next g) (gen_next g') /\
-          le_incr (gen_next g) le le' /\
-          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+              mem_incr m m' /\
+              eval_expr ge empty_env le' m' re x /\
+              grel m' (S.VConstr t c vs) x /\
+              Ple (gen_next g) (gen_next g') /\
+              le_incr (gen_next g) le le' /\
+              (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
     intros t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf _.
     destruct (String.eqb t "Bool") eqn:EB.
@@ -832,22 +926,13 @@ Section CharCorrect.
       + assert (HtB: t <> "Bool") by (apply String.eqb_neq; exact EB).
         assert (HtC: t <> "Char") by (apply String.eqb_neq; exact EC).
         unfold cuci in Hmon. rewrite EB, EC in Hmon.
-        destruct (LowerClightDefault.uci_correct reg ge Hptr64 uei_top inv_top malloc_link
-                    t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr)
-          as (le' & m' & x & Hexec & Hincr & Hev & Hbx & Hple & Hfr & Hri).
-        assert (Hinv2: forall m2, mem_incr m' m2 -> inv_top m2 (S.VConstr t c vs) x).
-        { intros m2 Hincr2. apply inv_top_default; try assumption.
-          eapply LowerClightDefault.concrete_rel_boxed_inv.
-          eapply LowerClightDefault.concrete_rel_incr; eassumption. }
-        exists le', m', x.
-        split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
-        split; [eapply LowerClightDefault.concrete_rel_grel; eauto|].
-        split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
+        exact (inner_uci_correct t c exs g s re g' HtB HtC Hmon Hsmall le m vs xs
+                 Hflds Hvr argtypes Hhc Hwt Hwf I).
   Qed.
 
   Hypothesis constrs_small:
     forall t c ats, S.has_constructor reg t c ats ->
-      (Z.of_nat (Datatypes.length ats) <= Int.max_signed)%Z.
+               (Z.of_nat (Datatypes.length ats) <= Int.max_signed)%Z.
 
   Variable custom_funs: list (S.var * custom_impl).
 
@@ -859,16 +944,16 @@ Section CharCorrect.
       exists bfid fn params rho s e g0 g1 g2,
         Genv.find_symbol ge fid = Some bfid /\
           Genv.find_funct ge (Vptr bfid Ptrofs.zero) = Some (Ctypes.Internal fn) /\
-        fn_params fn = params /\
-        fn_vars fn = [] /\
-        fn_return fn = tvalp /\
-        type_of_function fn = ty_fn_n (Datatypes.length xs) /\
-        list_norepet (var_names (fn_params fn)) /\
-        list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
-        fn_body fn = Ssequence s (Sreturn (Some e)) /\
-        mon_ok (bind_params xs g0) (params, rho) g1 /\
-        mon_ok (lower_exp fenv (cuci reg) uei_top rho body g1) (s, e) g2 /\
-        typeof e = tvalp.
+          fn_params fn = params /\
+          fn_vars fn = [] /\
+          fn_return fn = tvalp /\
+          type_of_function fn = ty_fn_n (Datatypes.length xs) /\
+          list_norepet (var_names (fn_params fn)) /\
+          list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
+          fn_body fn = Ssequence s (Sreturn (Some e)) /\
+          mon_ok (bind_params xs g0) (params, rho) g1 /\
+          mon_ok (lower_exp fenv (cuci reg inner_uci) uei_top rho body g1) (s, e) g2 /\
+          typeof e = tvalp.
 
   Hypothesis forward_sim_funcall_custom:
     forall f fid fd xs body tlab vs v m vals,
@@ -888,7 +973,7 @@ Section CharCorrect.
       S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
   Definition forward_sim_char :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge (fun _ _ _ => True) (cuci reg) uei_top inv_top
+    LowerClightCorrect.forward_sim reg fenv Phi ge (fun _ _ _ => True) (cuci reg inner_uci) uei_top inv_top
       custom_funs constrs_small uci_correct cuei_res_shape
       fun_compiled forward_sim_funcall_custom Phi_wf.
 

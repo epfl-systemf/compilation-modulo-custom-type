@@ -14,37 +14,29 @@ Section ArrRel.
     exists b, Genv.find_symbol rge _malloc = Some b /\
       Genv.find_funct rge (Vptr b Ptrofs.zero)
         = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
-  Hypothesis Bool_reg:
-    S.lookup_type SP.reg "Bool" = Some [("False", []); ("True", [])].
-  Hypothesis Char_reg:
-    S.lookup_type SP.reg "Char" = Some [("MkChar", repeat "Bool" 8%nat)].
   Hypothesis List_reg:
     S.lookup_type SP.reg "List" = Some [("Nil", []); ("Cons", ["Char"; "List"])].
-  Hypothesis Hbool_false: tag SP.reg "Bool" "False" = 0%nat.
-  Hypothesis Hbool_true: tag SP.reg "Bool" "True" = 1%nat.
   Hypothesis tags_lt: forall t c, (Z.of_nat (tag SP.reg t c) < Int64.modulus)%Z.
 
+  Variable inner_uci: S.typename -> S.cname -> constr_impl.
+  Variable inner_uei: S.typename -> elim_impl.
+  Variable inner_inv: mem -> S.value -> val -> Prop.
+
   Variable uei_top: S.typename -> elim_impl.
-  Hypothesis uei_top_bool: uei_top "Bool" = LowerClightChar.cuei SP.reg "Bool".
-  Hypothesis uei_top_char: uei_top "Char" = LowerClightChar.cuei SP.reg "Char".
-  Hypothesis uei_top_list: uei_top "List" = LowerClightArray.ccuei SP.reg "List".
+  Hypothesis uei_top_list: uei_top "List" = LowerClightArray.ccuei SP.reg inner_uei "List".
   Hypothesis uei_top_default:
-    forall t, t <> "Bool" -> t <> "Char" -> t <> "List" ->
-              uei_top t = LowerClightDefault.uei SP.reg t.
+    forall t, t <> "List" -> uei_top t = inner_uei t.
 
   Variable inv_top: mem -> S.value -> val -> Prop.
-  Hypothesis inv_top_bool: forall m c vs x,
-      inv_top m (S.VConstr "Bool" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.boolval SP.reg (S.VConstr "Bool" c vs))).
   Hypothesis inv_top_char: forall m c vs x,
       inv_top m (S.VConstr "Char" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (S.VConstr "Char" c vs))).
+      <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
   Hypothesis inv_top_list: forall m c vs x,
       inv_top m (S.VConstr "List" c vs) x
       <-> LowerClightArray.array_inv m (S.VConstr "List" c vs) x.
   Hypothesis inv_top_default:
-    forall m t c vs x, t <> "Bool" -> t <> "Char" -> t <> "List" ->
-      LowerClightDefault.boxed_inv SP.reg m (S.VConstr t c vs) x ->
+    forall m t c vs x, t <> "List" ->
+      inner_inv m (S.VConstr t c vs) x ->
       inv_top m (S.VConstr t c vs) x.
 
   Notation acval_rel := (LowerClightCorrect.val_rel SP.reg rge uei_top inv_top).
@@ -152,7 +144,7 @@ Qed.
 
 Lemma arel_char_headval: forall m a x,
   acval_rel m (c2v a) x ->
-  x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v a))).
+  x = Vlong (Int64.repr (LowerClightChar.charval (c2v a))).
 Proof.
   intros m a x H. destruct a as [a0 a1 a2 a3 a4 a5 a6 a7]. cbn [c2v] in H.
   exact (proj1 (inv_top_char m "MkChar" _ x)
@@ -268,7 +260,7 @@ Proof.
     rewrite length_map in Hcur.
     cbn [length] in Hfit, Hint. rewrite Nat2Z.inj_succ in Hfit, Hint.
     pose (le3 := PTree.set _i (Vint (Int.repr (i + 2)))
-                   (PTree.set _t'1 (Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v a))))
+                   (PTree.set _t'1 (Vlong (Int64.repr (LowerClightChar.charval (c2v a))))
                      (PTree.set _t'2 (Vlong (Int64.repr (Z.of_nat (S (length xs'))))) le))).
     destruct (IH g bpf bstr bpc b q0 (i + 2) m le3 xs''
                 Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun
@@ -300,7 +292,7 @@ Proof.
         { eapply exec_Sset.
           apply (eval_content_at g
                    (PTree.set _t'2 (Vlong (Int64.repr (Z.of_nat (S (length xs'))))) le) m b q0
-                   (Etempvar _i tint) i (Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v a))))
+                   (Etempvar _i tint) i (Vlong (Int64.repr (LowerClightChar.charval (c2v a))))
                    ltac:(rewrite PTree.gso by discriminate; exact Hcont)
                    ltac:(eapply eval_Etempvar; rewrite PTree.gso by discriminate; exact Hi)
                    ltac:(reflexivity) Hq0).

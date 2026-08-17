@@ -135,7 +135,7 @@ Section PrintRel.
       <-> LowerClightDefault.boxed_inv SP.reg m (S.VConstr "List" c vs) x.
   Hypothesis inv_top_char: forall m c vs x,
       inv_top m (S.VConstr "Char" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (S.VConstr "Char" c vs))).
+      <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
   Notation cval_rel := (LowerClightCorrect.val_rel SP.reg rge uei_top inv_top).
 
@@ -211,7 +211,7 @@ Qed.
 
 Lemma cval_rel_char: forall m c vs x,
   cval_rel m (S.VConstr "Char" c vs) x ->
-  x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (S.VConstr "Char" c vs))).
+  x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 Proof.
   intros m c vs x H.
   exact (proj1 (inv_top_char m c vs x)
@@ -278,7 +278,7 @@ Definition list_tagZ (xs: list ascii) : Z := match xs with [] => 3 | _ :: _ => 4
 
 Definition char_event (a: ascii) : event :=
   Event_syscall "printf"
-    (EVlong (Int64.repr (LowerClightChar.charval SP.reg (c2v a))) :: nil)
+    (EVlong (Int64.repr (LowerClightChar.charval (c2v a))) :: nil)
     (EVint Int.zero).
 
 Definition char_trace (xs: list ascii) : trace := map char_event xs.
@@ -311,7 +311,7 @@ Qed.
 
 Lemma char_head_val: forall m a xh,
   cval_rel m (c2v a) xh ->
-  xh = Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v a))).
+  xh = Vlong (Int64.repr (LowerClightChar.charval (c2v a))).
 Proof.
   intros m a xh H. destruct a as [a0 a1 a2 a3 a4 a5 a6 a7]. cbn [c2v] in H.
   apply cval_rel_char in H. exact H.
@@ -375,7 +375,7 @@ Proof.
        (PTree.set _tag (Vlong (Int64.repr (list_tagZ xs')))
          (PTree.set _t'1 (Vlong (Int64.repr (list_tagZ xs')))
            (PTree.set _tl (Vptr tb Ptrofs.zero)
-             (PTree.set _hd (Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v a)))) le))))
+             (PTree.set _hd (Vlong (Int64.repr (LowerClightChar.charval (c2v a)))) le))))
        Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrt
        ltac:(rewrite PTree.gso by discriminate; rewrite PTree.gso by discriminate; apply PTree.gss)
        ltac:(apply PTree.gss)) as [le' [Hloop' Hl']].

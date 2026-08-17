@@ -15,11 +15,11 @@ Open Scope string_scope.
 Definition cl (z: Z) : expr := Econst_long (Int64.repr z) tulong.
 Definition tptr : type := Tpointer tvalp noattr.
 
-Definition ccuci (reg: S.type_registry) (t: S.typename) (c: S.cname) : constr_impl :=
+Definition ccuci (reg: S.type_registry)
+  (inner_uci: S.typename -> S.cname -> constr_impl)
+  (t: S.typename) (c: S.cname) : constr_impl :=
   fun exs =>
-    if (String.eqb t "Bool" || String.eqb t "Char")%bool then
-      LowerClightChar.cuci reg t c exs
-    else if String.eqb t "List" then
+    if String.eqb t "List" then
       if String.eqb c "Nil" then
         match exs with
         | [] => p <- gensym tvalp ;;
@@ -56,13 +56,13 @@ Definition ccuci (reg: S.type_registry) (t: S.typename) (c: S.cname) : constr_im
         | _ => fail (msg "ccuci: Cons expects two arguments")
         end
       else fail (msg "ccuci: unknown List constructor")
-    else LowerClightDefault.uci reg t c exs.
+    else inner_uci t c exs.
 
-Definition ccuei (reg: S.type_registry) (t: S.typename) : elim_impl :=
+Definition ccuei (reg: S.type_registry)
+  (inner_uei: S.typename -> elim_impl)
+  (t: S.typename) : elim_impl :=
   fun scrut_e lbrs default_body =>
-    if (String.eqb t "Bool" || String.eqb t "Char")%bool then
-      LowerClightChar.cuei reg t scrut_e lbrs default_body
-    else if String.eqb t "List" then
+    if String.eqb t "List" then
       sv  <- gensym tvalp ;;
       lv  <- gensym tulong ;;
       res <- gensym tvalp ;;
@@ -85,7 +85,7 @@ Definition ccuei (reg: S.type_registry) (t: S.typename) : elim_impl :=
                 (Sifthenelse (Ebinop Oeq (Etempvar lv tulong) (cl 0) tint)
                    nil_arm cons_arm)),
            Etempvar res tvalp)
-    else LowerClightDefault.uei reg t scrut_e lbrs default_body.
+    else inner_uei t scrut_e lbrs default_body.
 
 Section ArrayBackend.
 
@@ -98,19 +98,9 @@ Section ArrayBackend.
     exists b, Genv.find_symbol ge _malloc = Some b /\
       Genv.find_funct ge (Vptr b Ptrofs.zero)
         = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
-  Hypothesis Bool_reg:
-    S.lookup_type reg "Bool" = Some [("False", []); ("True", [])].
-  Hypothesis Char_reg:
-    S.lookup_type reg "Char" = Some [("MkChar", repeat "Bool" 8%nat)].
   Hypothesis List_reg:
     S.lookup_type reg "List" = Some [("Nil", []); ("Cons", ["Char"; "List"])].
-  Hypothesis Hbool_false: tag reg "Bool" "False" = 0%nat.
-  Hypothesis Hbool_true:  tag reg "Bool" "True"  = 1%nat.
   Hypothesis tags_lt: forall t c, (Z.of_nat (tag reg t c) < Int64.modulus)%Z.
-
-  Notation is_boolv := LowerClightChar.is_boolv.
-  Notation boolval := (LowerClightChar.boolval reg).
-  Notation packbits := (LowerClightChar.packbits reg).
 
   Fixpoint list_elems (v: S.value) : option (list S.value) :=
     match v with
@@ -156,26 +146,21 @@ Section ArrayBackend.
     exists w. split; [apply Hincr; exact Hw | exact Hwc].
   Qed.
 
+  Variable inner_uci: S.typename -> S.cname -> constr_impl.
+  Variable inner_uei: S.typename -> elim_impl.
+  Variable inner_inv: mem -> S.value -> val -> Prop.
+
   Variable uei_top: S.typename -> elim_impl.
-  Hypothesis uei_top_bool: uei_top "Bool" = LowerClightChar.cuei reg "Bool".
-  Hypothesis uei_top_char: uei_top "Char" = LowerClightChar.cuei reg "Char".
-  Hypothesis uei_top_list: uei_top "List" = ccuei reg "List".
+  Hypothesis uei_top_list: uei_top "List" = ccuei reg inner_uei "List".
   Hypothesis uei_top_default:
-    forall t, t <> "Bool" -> t <> "Char" -> t <> "List" ->
-              uei_top t = LowerClightDefault.uei reg t.
+    forall t, t <> "List" -> uei_top t = inner_uei t.
 
   Variable inv_top: mem -> S.value -> val -> Prop.
-  Hypothesis inv_top_bool: forall m c vs x,
-      inv_top m (S.VConstr "Bool" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.boolval reg (S.VConstr "Bool" c vs))).
-  Hypothesis inv_top_char: forall m c vs x,
-      inv_top m (S.VConstr "Char" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.charval reg (S.VConstr "Char" c vs))).
   Hypothesis inv_top_list: forall m c vs x,
       inv_top m (S.VConstr "List" c vs) x <-> array_inv m (S.VConstr "List" c vs) x.
   Hypothesis inv_top_default:
-    forall m t c vs x, t <> "Bool" -> t <> "Char" -> t <> "List" ->
-      LowerClightDefault.boxed_inv reg m (S.VConstr t c vs) x ->
+    forall m t c vs x, t <> "List" ->
+      inner_inv m (S.VConstr t c vs) x ->
       inv_top m (S.VConstr t c vs) x.
 
   Notation grel := (LowerClightCorrect.val_rel reg ge uei_top inv_top).
@@ -379,24 +364,6 @@ Section ArrayBackend.
     - eapply Mem.nextblock_store; exact Hstore.
   Qed.
 
-  Lemma bool_ctor: forall c at0,
-      S.has_constructor reg "Bool" c at0 -> (c = "False" \/ c = "True") /\ at0 = [].
-  Proof.
-    intros c at0 [cs [Hlk Hin]]. rewrite Bool_reg in Hlk. injection Hlk as Hcs; subst cs.
-    simpl in Hin. destruct Hin as [E|[E|F]].
-    - injection E as -> ->. split; [left; reflexivity | reflexivity].
-    - injection E as -> ->. split; [right; reflexivity | reflexivity].
-    - contradiction.
-  Qed.
-
-  Lemma char_ctor: forall c at0,
-      S.has_constructor reg "Char" c at0 -> c = "MkChar" /\ at0 = repeat "Bool" 8%nat.
-  Proof.
-    intros c at0 [cs [Hlk Hin]]. rewrite Char_reg in Hlk. injection Hlk as Hcs; subst cs.
-    simpl in Hin. destruct Hin as [E|F]; [|contradiction].
-    injection E as Et Eat. split; symmetry; assumption.
-  Qed.
-
   Lemma list_ctor: forall c at0,
       S.has_constructor reg "List" c at0 ->
       (c = "Nil" /\ at0 = []) \/ (c = "Cons" /\ at0 = ["Char"; "List"]).
@@ -405,20 +372,6 @@ Section ArrayBackend.
     simpl in Hin. destruct Hin as [E|[E|F]]; [| |contradiction].
     - injection E as Et Eat. left; split; symmetry; assumption.
     - injection E as Et Eat. right; split; symmetry; assumption.
-  Qed.
-
-  Lemma wf_list_shape: forall c vs,
-      S.wf_value reg (S.VConstr "List" c vs) ->
-      (c = "Nil" /\ vs = []) \/ (exists h t, c = "Cons" /\ vs = [h; t]).
-  Proof.
-    intros c vs Hwf.
-    inversion Hwf as [t0 c0 args ats Hhc Hwt Hwfargs | ]; subst.
-    destruct (list_ctor c ats Hhc) as [[Hc Hat] | [Hc Hat]]; subst c ats.
-    - inversion Hwt; subst. left; split; reflexivity.
-    - inversion Hwt as [|v1 ty1 vs1 tys1 Hv1 Hwt1]; subst.
-      inversion Hwt1 as [|v2 ty2 vs2 tys2 Hv2 Hwt2]; subst.
-      inversion Hwt2; subst.
-      right. exists v1, v2. split; reflexivity.
   Qed.
 
   Lemma caelems_len: forall m b q es xs,
@@ -565,7 +518,7 @@ Section ArrayBackend.
 
   Lemma uci_nil_correct:
     forall g s re g' le m,
-      mon_ok (ccuci reg "List" "Nil" [] g) (s, re) g' ->
+      mon_ok (ccuci reg inner_uci "List" "Nil" [] g) (s, re) g' ->
       exists le' m' x,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
         mem_incr m m' /\
@@ -634,7 +587,7 @@ Section ArrayBackend.
 
   Lemma uci_cons_correct:
     forall he te hv tv hx tx g s re g' le m,
-      mon_ok (ccuci reg "List" "Cons" [he; te] g) (s, re) g' ->
+      mon_ok (ccuci reg inner_uci "List" "Cons" [he; te] g) (s, re) g' ->
       typeof he = tvalp ->
       (forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) -> mem_incr m m2 ->
           eval_expr ge empty_env le2 m2 he hx) ->
@@ -1461,9 +1414,37 @@ Section ArrayBackend.
       + exact Hae1.
   Qed.
 
+  Hypothesis inner_res_shape: forall t scrut_e lbrs def g sbody res_e g',
+      mon_ok (inner_uei t scrut_e lbrs def g) (sbody, res_e) g' ->
+      exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
+
+  Hypothesis inner_uci_correct:
+    forall t c exs g s re g',
+      t <> "List" ->
+      mon_ok (inner_uci t c exs g) (s, re) g' ->
+      (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (grel m) vs xs ->
+        forall argtypes,
+          S.has_constructor reg t c argtypes ->
+          Forall2 S.value_has_type vs argtypes ->
+          Forall (S.wf_value reg) vs ->
+          True ->
+        exists le' m' x,
+          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+          mem_incr m m' /\
+          eval_expr ge empty_env le' m' re x /\
+          grel m' (S.VConstr t c vs) x /\
+          Ple (gen_next g) (gen_next g') /\
+          LowerClightCorrect.le_incr (gen_next g) le le' /\
+          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+
   Lemma uci_correct:
     forall t c exs g s re g',
-      mon_ok (ccuci reg t c exs g) (s, re) g' ->
+      mon_ok (ccuci reg inner_uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
       forall le m vs xs,
         Forall2 (fun e x => typeof e = tvalp /\
@@ -1521,33 +1502,9 @@ Section ArrayBackend.
             [exact Hless | exists bb, qq, ess, xss; split; [exact Hless | exact Hrest]]. }
         split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
     - assert (HtL: t <> "List") by (apply String.eqb_neq; exact EList).
-      destruct (String.eqb t "Bool") eqn:EBool.
-      + apply String.eqb_eq in EBool; subst t.
-        unfold ccuci in Hmon.
-        replace (String.eqb "Bool" "Bool" || String.eqb "Bool" "Char")%bool with true in Hmon
-          by reflexivity.
-        eapply LowerClightChar.uci_bool; eauto.
-      + assert (HtB: t <> "Bool") by (apply String.eqb_neq; exact EBool).
-        destruct (String.eqb t "Char") eqn:EChar.
-        * apply String.eqb_eq in EChar; subst t.
-          unfold ccuci in Hmon.
-          replace (String.eqb "Char" "Bool" || String.eqb "Char" "Char")%bool with true in Hmon
-            by reflexivity.
-          eapply LowerClightChar.uci_char; eauto.
-        * assert (HtC: t <> "Char") by (apply String.eqb_neq; exact EChar).
-          unfold ccuci in Hmon. rewrite EBool, EChar, EList in Hmon.
-          replace (false || false)%bool with false in Hmon by reflexivity.
-          destruct (LowerClightDefault.uci_correct reg ge Hptr64 uei_top inv_top malloc_link
-                      t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr)
-            as (le' & m' & x & Hexec & Hincr & Hev & Hbx & Hple & Hfr & Hri).
-          assert (Hinv2: forall m2, mem_incr m' m2 -> inv_top m2 (S.VConstr t c vs) x).
-          { intros m2 Hincr2. apply inv_top_default; try assumption.
-            eapply LowerClightDefault.concrete_rel_boxed_inv.
-            eapply LowerClightDefault.concrete_rel_incr; eassumption. }
-          exists le', m', x.
-          split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
-          split; [eapply LowerClightDefault.concrete_rel_grel; eauto|].
-          split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
+      unfold ccuci in Hmon. rewrite EList in Hmon.
+      exact (inner_uci_correct t c exs g s re g' HtL Hmon Hsmall le m vs xs
+               Hflds Hvr argtypes Hhc Hwt Hwf I).
   Qed.
 
   Lemma cuei_res_shape: forall t scrut_e lbrs def g sbody res_e g',
@@ -1565,22 +1522,8 @@ Section ArrayBackend.
       subst sv lv rs g1 g2 g3.
       rewrite ?gen_next_mk in Hg'. rewrite Hg'. rewrite ?gen_next_mk.
       eexists; split; [reflexivity|]. unfold Plt; lia.
-    - destruct (String.eqb t "Bool") eqn:EB.
-      + apply String.eqb_eq in EB; subst t.
-        rewrite uei_top_bool in Hmon. unfold LowerClightChar.cuei in Hmon.
-        replace (String.eqb "Bool" "Char") with false in Hmon by reflexivity.
-        replace (String.eqb "Bool" "Bool") with true in Hmon by reflexivity.
-        do 3 (monadInv Hmon; monadInv EQ). monadInv Hmon.
-        rewrite ?gen_next_mk. eexists; split; [reflexivity|]. unfold Plt; lia.
-      + destruct (String.eqb t "Char") eqn:EC.
-        * apply String.eqb_eq in EC; subst t.
-          rewrite uei_top_char in Hmon. unfold LowerClightChar.cuei in Hmon.
-          replace (String.eqb "Char" "Char") with true in Hmon by reflexivity.
-          do 3 (monadInv Hmon; monadInv EQ). monadInv Hmon.
-          rewrite ?gen_next_mk. eexists; split; [reflexivity|]. unfold Plt; lia.
-        * rewrite uei_top_default in Hmon
-            by (apply String.eqb_neq; assumption).
-          eapply LowerClightDefault.uei_res_shape; exact Hmon.
+    - rewrite uei_top_default in Hmon by (apply String.eqb_neq; exact EL).
+      eapply inner_res_shape; exact Hmon.
   Qed.
 
   Hypothesis constrs_small:
@@ -1605,7 +1548,7 @@ Section ArrayBackend.
         list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
         fn_body fn = Ssequence s (Sreturn (Some e)) /\
         mon_ok (bind_params xs g0) (params, rho) g1 /\
-        mon_ok (lower_exp fenv (ccuci reg) uei_top rho body g1) (s, e) g2 /\
+        mon_ok (lower_exp fenv (ccuci reg inner_uci) uei_top rho body g1) (s, e) g2 /\
         typeof e = tvalp.
 
   Hypothesis Phi_wf:
@@ -1626,7 +1569,7 @@ Section ArrayBackend.
           mem_incr m m' /\ grel m' v vres.
 
   Definition forward_sim_array :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge array_alloc_ok (ccuci reg) uei_top inv_top
+    LowerClightCorrect.forward_sim reg fenv Phi ge array_alloc_ok (ccuci reg inner_uci) uei_top inv_top
       custom_funs constrs_small uci_correct cuei_res_shape
       fun_compiled forward_sim_funcall_custom Phi_wf.
 

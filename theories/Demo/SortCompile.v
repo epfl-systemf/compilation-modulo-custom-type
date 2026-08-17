@@ -245,13 +245,17 @@ Module Char.
   Lemma Hptr64: Archi.ptr64 = true.
   Proof. reflexivity. Qed.
 
-  Definition uei_top := LowerClightChar.cuei SP.reg.
-  Lemma uei_top_bool: uei_top "Bool" = LowerClightChar.cuei SP.reg "Bool".
+  Definition inner_uci := LowerClightDefault.uci SP.reg.
+  Definition inner_uei := LowerClightDefault.uei SP.reg.
+  Definition inner_inv := LowerClightDefault.boxed_inv SP.reg.
+
+  Definition uei_top := LowerClightChar.cuei SP.reg inner_uei.
+  Lemma uei_top_bool: uei_top "Bool" = LowerClightChar.cuei SP.reg inner_uei "Bool".
   Proof. reflexivity. Qed.
-  Lemma uei_top_char: uei_top "Char" = LowerClightChar.cuei SP.reg "Char".
+  Lemma uei_top_char: uei_top "Char" = LowerClightChar.cuei SP.reg inner_uei "Char".
   Proof. reflexivity. Qed.
   Lemma uei_top_default: forall t, t <> "Bool" -> t <> "Char" ->
-      uei_top t = LowerClightDefault.uei SP.reg t.
+      uei_top t = inner_uei t.
   Proof.
     intros t Hb Hc. unfold uei_top, LowerClightChar.cuei.
     destruct (String.eqb t "Char") eqn:E1;
@@ -264,30 +268,28 @@ Module Char.
   Definition inv_top (m: mem) (v: value) (x: val): Prop :=
     match v with
     | VConstr t _ _ =>
-        if String.eqb t "Bool" then x = Vlong (Int64.repr (LowerClightChar.boolval SP.reg v))
-        else if String.eqb t "Char" then x = Vlong (Int64.repr (LowerClightChar.charval SP.reg v))
-        else LowerClightDefault.boxed_inv SP.reg m v x
+        if String.eqb t "Bool" then x = Vlong (Int64.repr (LowerClightChar.boolval v))
+        else if String.eqb t "Char" then x = Vlong (Int64.repr (LowerClightChar.charval v))
+        else inner_inv m v x
     | _ => False
     end.
 
   Lemma inv_top_bool: forall m c vs x,
       inv_top m (VConstr "Bool" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.boolval SP.reg (VConstr "Bool" c vs))).
+      <-> x = Vlong (Int64.repr (LowerClightChar.boolval (VConstr "Bool" c vs))).
   Proof. intros. simpl. tauto. Qed.
 
   Lemma inv_top_char: forall m c vs x,
       inv_top m (VConstr "Char" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (VConstr "Char" c vs))).
+      <-> x = Vlong (Int64.repr (LowerClightChar.charval (VConstr "Char" c vs))).
   Proof. intros. simpl. tauto. Qed.
 
   Lemma inv_top_list: forall m c vs x,
-      inv_top m (VConstr "List" c vs) x
-      <-> LowerClightDefault.boxed_inv SP.reg m (VConstr "List" c vs) x.
+      inv_top m (VConstr "List" c vs) x <-> inner_inv m (VConstr "List" c vs) x.
   Proof. intros. simpl. tauto. Qed.
 
   Lemma inv_top_default: forall m t c vs x, t <> "Bool" -> t <> "Char" ->
-      LowerClightDefault.boxed_inv SP.reg m (VConstr t c vs) x ->
-      inv_top m (VConstr t c vs) x.
+      inner_inv m (VConstr t c vs) x -> inv_top m (VConstr t c vs) x.
   Proof.
     intros m t c vs x Hb Hc H. simpl.
     destruct (String.eqb t "Bool") eqn:E1; [apply String.eqb_eq in E1; contradiction|].
@@ -320,7 +322,7 @@ Module Char.
 
   #[local] Definition prog: res Clight.program :=
     build_program fenv 100%positive
-      (LowerClightChar.cuci SP.reg)
+      (LowerClightChar.cuci SP.reg inner_uci)
       uei_top
       custom_funs
       26%positive Φ.
@@ -383,7 +385,7 @@ Module Char.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg) uei_top rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg inner_uci) uei_top rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
     intros f fid xs body tlab Hf Hfind Hl. unfold fenv in Hf.
@@ -397,14 +399,62 @@ Module Char.
     inv Hf.
   Qed.
 
+  Lemma inner_res_shape: forall t scrut_e lbrs def g sbody res_e g',
+      mon_ok (inner_uei t scrut_e lbrs def g) (sbody, res_e) g' ->
+      exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
+  Proof.
+    intros t scrut_e lbrs def g sbody res_e g' Hmon.
+    eapply LowerClightDefault.uei_res_shape; exact Hmon.
+  Qed.
+
+  Lemma inner_uci_correct:
+    forall t c exs g s re g',
+      t <> "Bool" -> t <> "Char" ->
+      mon_ok (inner_uci t c exs g) (s, re) g' ->
+      (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (LowerClightCorrect.val_rel SP.reg ge uei_top inv_top m) vs xs ->
+        forall argtypes,
+          S.has_constructor SP.reg t c argtypes ->
+          Forall2 S.value_has_type vs argtypes ->
+          Forall (S.wf_value SP.reg) vs ->
+          True ->
+        exists le' m' x,
+          Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+          mem_incr m m' /\
+          eval_expr ge empty_env le' m' re x /\
+          LowerClightCorrect.val_rel SP.reg ge uei_top inv_top m' (S.VConstr t c vs) x /\
+          Ple (gen_next g) (gen_next g') /\
+          LowerClightCorrect.le_incr (gen_next g) le le' /\
+          (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+  Proof.
+    intros t c exs g s re g' HtB HtC Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf _.
+    destruct (LowerClightDefault.uci_correct SP.reg ge Hptr64 uei_top inv_top malloc_link
+                t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr)
+      as (le' & m' & x & Hexec & Hincr & Hev & Hbx & Hple & Hfr & Hri).
+    assert (Hinv2: forall m2, mem_incr m' m2 -> inv_top m2 (VConstr t c vs) x).
+    { intros m2 Hincr2. apply inv_top_default; try assumption.
+      eapply LowerClightDefault.concrete_rel_boxed_inv.
+      eapply LowerClightDefault.concrete_rel_incr; eassumption. }
+    exists le', m', x.
+    split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
+    split; [eapply LowerClightDefault.concrete_rel_grel;
+            eauto using Hptr64, tags_lt, uei_top_default|].
+    split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
+  Qed.
+
   Definition forward_sim_sort_char :=
-    LowerClightChar.forward_sim_char SP.reg fenv Φ ge Hptr64 malloc_link tags_lt
-      Bool_reg Char_reg Hbool_false Hbool_true
+    LowerClightChar.forward_sim_char SP.reg fenv Φ ge Hptr64
+      Bool_reg Char_reg
+      inner_uci inner_uei
       uei_top uei_top_bool uei_top_char inv_top inv_top_bool inv_top_char
-      uei_top_default inv_top_default constrs_small
+      uei_top_default inner_res_shape inner_uci_correct constrs_small
       custom_funs fun_compiled
-      (Char_Le.forward_sim_funcall_custom_char_le ge fenv char_le_gen Hptr64 tags_lt
-         Bool_reg Char_reg Hbool_false Hbool_true uei_top uei_top_bool
+      (Char_Le.forward_sim_funcall_custom_char_le ge fenv char_le_gen Hptr64
+         Bool_reg Char_reg inner_uei uei_top uei_top_bool
          inv_top inv_top_bool inv_top_char cl_a cl_b cl_ne char_le_install)
       Phi_wf.
 End Char.
@@ -434,10 +484,13 @@ Module CharArray.
                 else if s =? "main" then Some 27%positive
                 else None.
                                                           
+  Definition inner_uci := LowerClightChar.cuci SP.reg (LowerClightDefault.uci SP.reg).
+  Definition inner_uei := LowerClightChar.cuei SP.reg (LowerClightDefault.uei SP.reg).
+
   #[local] Definition prog: res Clight.program :=
     build_program fenv 100%positive
-      (LowerClightArray.ccuci SP.reg)
-      (LowerClightArray.ccuei SP.reg)
+      (LowerClightArray.ccuci SP.reg inner_uci)
+      (LowerClightArray.ccuei SP.reg inner_uei)
       []
       26%positive Φ.
 

@@ -174,11 +174,11 @@ Proof.
   - symmetry. apply Z.leb_le. lia.
 Qed.
 
-Lemma boolval_b2v: forall b, LowerClightChar.boolval SP.reg (b2v b) = bval b.
+Lemma boolval_b2v: forall b, LowerClightChar.boolval (b2v b) = bval b.
 Proof. destruct b; vm_compute; reflexivity. Qed.
 
 Lemma charval_c2v: forall a,
-  LowerClightChar.charval SP.reg (c2v a) = msbval (bits_msb a).
+  LowerClightChar.charval (c2v a) = msbval (bits_msb a).
 Proof.
   intros [a0 a1 a2 a3 a4 a5 a6 a7].
   cbn [c2v bits_msb LowerClightChar.charval LowerClightChar.packbits msbval weight].
@@ -186,7 +186,7 @@ Proof.
 Qed.
 
 Lemma charval_c2v_bound: forall a,
-  0 <= LowerClightChar.charval SP.reg (c2v a) < Int64.modulus.
+  0 <= LowerClightChar.charval (c2v a) < Int64.modulus.
 Proof.
   intros a. rewrite charval_c2v.
   pose proof (msbval_nonneg (bits_msb a)).
@@ -197,8 +197,8 @@ Proof.
 Qed.
 
 Lemma ble_cmpu: forall ax ay,
-  Int64.cmpu Cle (Int64.repr (LowerClightChar.charval SP.reg (c2v ax)))
-                 (Int64.repr (LowerClightChar.charval SP.reg (c2v ay)))
+  Int64.cmpu Cle (Int64.repr (LowerClightChar.charval (c2v ax)))
+                 (Int64.repr (LowerClightChar.charval (c2v ay)))
   = ble ax ay.
 Proof.
   intros ax ay. unfold ble.
@@ -276,17 +276,17 @@ Lemma sb_ole: forall (cenv: composite_env) (m: mem) na nb,
 Proof. reflexivity. Qed.
 
 Lemma char_le_eval_expr: forall (cl_a cl_b: ident) ge e (le: temp_env) m ax ay,
-  le ! cl_a = Some (Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v ax)))) ->
-  le ! cl_b = Some (Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v ay)))) ->
+  le ! cl_a = Some (Vlong (Int64.repr (LowerClightChar.charval (c2v ax)))) ->
+  le ! cl_b = Some (Vlong (Int64.repr (LowerClightChar.charval (c2v ay)))) ->
   eval_expr ge e le m (char_le_expr cl_a cl_b)
-    (Vlong (Int64.repr (LowerClightChar.boolval SP.reg (b2v (ble ax ay))))).
+    (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
 Proof.
   intros cl_a cl_b ge e le m ax ay Ha Hb. unfold char_le_expr.
   assert (Hval:
-    Vlong (Int64.repr (LowerClightChar.boolval SP.reg (b2v (ble ax ay))))
+    Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))
   = Vlong (cast_int_long Signed
-      (if Int64.cmpu Cle (Int64.repr (LowerClightChar.charval SP.reg (c2v ax)))
-                          (Int64.repr (LowerClightChar.charval SP.reg (c2v ay)))
+      (if Int64.cmpu Cle (Int64.repr (LowerClightChar.charval (c2v ax)))
+                          (Int64.repr (LowerClightChar.charval (c2v ay)))
        then Int.one else Int.zero))).
   { rewrite ble_cmpu, boolval_b2v. f_equal. symmetry. apply cil_bool. }
   rewrite Hval.
@@ -298,18 +298,18 @@ Proof.
     + eapply eval_Ecast; [eapply eval_Etempvar; exact Hb | cbn [typeof]; apply sc_tvalp_tulong].
     + cbn [typeof]. apply sb_ole.
   - cbn [typeof]. unfold Val.of_bool.
-    destruct (Int64.cmpu Cle (Int64.repr (LowerClightChar.charval SP.reg (c2v ax)))
-                              (Int64.repr (LowerClightChar.charval SP.reg (c2v ay))));
+    destruct (Int64.cmpu Cle (Int64.repr (LowerClightChar.charval (c2v ax)))
+                              (Int64.repr (LowerClightChar.charval (c2v ay))));
       apply sc_tint_tulong.
 Qed.
 
 Lemma char_le_eval_funcall: forall (cl_a cl_b: ident) (ge: genv) m ax ay,
   cl_a <> cl_b ->
   Clight2.eval_funcall ge m (Internal (char_le_fn cl_a cl_b))
-    [Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v ax)));
-     Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v ay)))]
+    [Vlong (Int64.repr (LowerClightChar.charval (c2v ax)));
+     Vlong (Int64.repr (LowerClightChar.charval (c2v ay)))]
     E0 m
-    (Vlong (Int64.repr (LowerClightChar.boolval SP.reg (b2v (ble ax ay))))).
+    (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
 Proof.
   intros cl_a cl_b ge m ax ay Hne.
   eapply eval_funcall_internal.
@@ -336,10 +336,10 @@ Lemma char_le_has_call: forall (cl_a cl_b: ident) (ge: genv) (fid: ident) (b: bl
   Genv.find_symbol ge fid = Some b ->
   Genv.find_funct_ptr ge b = Some (Internal (char_le_fn cl_a cl_b)) ->
   LowerClightCorrect.has_call ge fid (ty_fn_n 2)
-    [Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v ax)));
-     Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v ay)))]
+    [Vlong (Int64.repr (LowerClightChar.charval (c2v ax)));
+     Vlong (Int64.repr (LowerClightChar.charval (c2v ay)))]
     m m
-    (Vlong (Int64.repr (LowerClightChar.boolval SP.reg (b2v (ble ax ay))))).
+    (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
 Proof.
   intros cl_a cl_b ge fid b m ax ay Hne Hsym Hfun.
   eapply LowerClightCorrect.has_call_cons.
@@ -361,32 +361,32 @@ Section Discharge.
     S.lookup_type SP.reg "Bool" = Some [("False", []); ("True", [])].
   Hypothesis Char_reg:
     S.lookup_type SP.reg "Char" = Some [("MkChar", repeat "Bool" 8%nat)].
-  Hypothesis Hbool_false: tag SP.reg "Bool" "False" = 0%nat.
-  Hypothesis Hbool_true: tag SP.reg "Bool" "True" = 1%nat.
+
+  Variable inner_uei: S.typename -> elim_impl.
 
   Variable uei_top: S.typename -> elim_impl.
-  Hypothesis uei_top_bool: uei_top "Bool" = LowerClightChar.cuei SP.reg "Bool".
-  Hypothesis uei_top_char: uei_top "Char" = LowerClightChar.cuei SP.reg "Char".
+  Hypothesis uei_top_bool: uei_top "Bool" = LowerClightChar.cuei SP.reg inner_uei "Bool".
+  Hypothesis uei_top_char: uei_top "Char" = LowerClightChar.cuei SP.reg inner_uei "Char".
 
   Variable inv_top: mem -> S.value -> val -> Prop.
   Hypothesis inv_top_bool: forall m c vs x,
       inv_top m (S.VConstr "Bool" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.boolval SP.reg (S.VConstr "Bool" c vs))).
+      <-> x = Vlong (Int64.repr (LowerClightChar.boolval (S.VConstr "Bool" c vs))).
   Hypothesis inv_top_char: forall m c vs x,
       inv_top m (S.VConstr "Char" c vs) x
-      <-> x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (S.VConstr "Char" c vs))).
+      <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
   Notation cval_rel := (LowerClightCorrect.val_rel SP.reg ge uei_top inv_top).
 
   Lemma char_le_inputs_related: forall m a,
-    cval_rel m (c2v a) (Vlong (Int64.repr (LowerClightChar.charval SP.reg (c2v a)))).
+    cval_rel m (c2v a) (Vlong (Int64.repr (LowerClightChar.charval (c2v a)))).
   Proof.
     intros m a. destruct (is_charv_c2v a) as (bs & Hbs & Hf & Hl).
     rewrite Hbs. eapply LowerClightChar.char_grel; eauto.
   Qed.
 
   Lemma char_le_output_related: forall m b,
-    cval_rel m (b2v b) (Vlong (Int64.repr (LowerClightChar.boolval SP.reg (b2v b)))).
+    cval_rel m (b2v b) (Vlong (Int64.repr (LowerClightChar.boolval (b2v b)))).
   Proof.
     intros m b. eapply LowerClightChar.boolv_grel; eauto using is_boolv_b2v.
   Qed.
@@ -395,7 +395,7 @@ Section Discharge.
     S.wf_value SP.reg (S.VConstr "Char" c vs) ->
     cval_rel m (S.VConstr "Char" c vs) x ->
     LowerClightChar.is_charv (S.VConstr "Char" c vs) /\
-    x = Vlong (Int64.repr (LowerClightChar.charval SP.reg (S.VConstr "Char" c vs))).
+    x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
   Proof.
     intros m c vs x Hwf Hrel. split.
     - inversion Hwf as [t0 c0 args0 ats Hhc Hwt Hwfa|]; subst.
@@ -498,7 +498,7 @@ Section Discharge.
     match goal with H: S.eval _ _ _ _ _ (b2v (ble ax ay)) |- _ => rename H into Hbe end.
     pose proof (eval_det _ _ _ _ _ _ _ Hsrc Hbe) as Hv.
     destruct (char_le_install fid Hfenv) as [b [Hsym Hfun]].
-    exists m, (Vlong (Int64.repr (LowerClightChar.boolval SP.reg (b2v (ble ax ay))))).
+    exists m, (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
     split; [|split].
     - cbn [Datatypes.length].
       apply (char_le_has_call cl_a cl_b ge fid b m ax ay cl_ne Hsym Hfun).

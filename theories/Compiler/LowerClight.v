@@ -35,6 +35,17 @@ Fixpoint fresh_tag_aux
       else fresh_tag_aux rest t c (acc + List.length cs)
   end.
 
+Lemma fresh_tag_aux_none: forall reg t c acc cs,
+    lookup_type reg t = Some cs -> index_in cs c = None ->
+    fresh_tag_aux reg t c acc = None.
+Proof.
+  induction reg as [|[t' cs'] rest IH]; intros t c acc cs Hlk Hidx; simpl in *.
+  - discriminate Hlk.
+  - destruct (String.eqb t t') eqn:E.
+    + injection Hlk as Hlk; subst cs'. rewrite Hidx. reflexivity.
+    + eapply IH; eassumption.
+Qed.
+
 Fixpoint num_constructors (reg: type_registry): nat :=
   match reg with
   | [] => 0

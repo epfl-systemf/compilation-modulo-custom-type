@@ -433,17 +433,19 @@ Section Default.
     Ssequence (bind_fields sv 0 binds)
       (Ssequence (fst body) (Sset res (snd body))).
 
-  Fixpoint cascade (sv tg res: ident) (t: S.typename)
+  Fixpoint cascade (sv tg res: ident) (tagf: S.cname -> Z)
       (lbrs: list (S.cname * list (var * ident) * (statement * expr)))
       (default_arm: statement): statement :=
     match lbrs with
     | [] => default_arm
     | (c, binds, body) :: rest =>
         Sifthenelse
-          (Ebinop Oeq (Etempvar tg tulong) (c_long (Z.of_nat (tag reg t c))) tint)
+          (Ebinop Oeq (Etempvar tg tulong) (c_long (tagf c)) tint)
           (branch_arm sv res binds body)
-          (cascade sv tg res t rest default_arm)
+          (cascade sv tg res tagf rest default_arm)
     end.
+
+  Definition tagdefault (t: S.typename) (c: S.cname): Z := Z.of_nat (tag reg t c).
 
   Definition uei (t: S.typename): elim_impl :=
     fun scrut_e lbrs default_body =>
@@ -452,7 +454,7 @@ Section Default.
       res <- gensym tvalp ;;
       ret (Ssequence (Sset sv scrut_e)
              (Ssequence (Sset tg (slot sv 0))
-               (cascade sv tg res t lbrs (branch_arm sv res [] default_body))),
+               (cascade sv tg res (tagdefault t) lbrs (branch_arm sv res [] default_body))),
            Etempvar res tvalp).
 
   Lemma sem_eq_ulong: forall (m: mem) a b,
@@ -474,16 +476,16 @@ Section Default.
   Qed.
 
   Lemma cascade_hit:
-    forall sv tg res t le m pre c binds body post default_arm,
-      le ! tg = Some (Vlong (Int64.repr (Z.of_nat (tag reg t c)))) ->
-      Forall (fun lb => Int64.eq (Int64.repr (Z.of_nat (tag reg t c)))
-                (Int64.repr (Z.of_nat (tag reg t (fst (fst lb))))) = false) pre ->
+    forall sv tg res tagf le m pre c binds body post default_arm,
+      le ! tg = Some (Vlong (Int64.repr (tagf c))) ->
+      Forall (fun lb => Int64.eq (Int64.repr (tagf c))
+                (Int64.repr (tagf (fst (fst lb)))) = false) pre ->
       forall le' m' o,
         Clight2.exec_stmt ge empty_env le m (branch_arm sv res binds body) E0 le' m' o ->
         Clight2.exec_stmt ge empty_env le m
-          (cascade sv tg res t (pre ++ (c, binds, body) :: post) default_arm) E0 le' m' o.
+          (cascade sv tg res tagf (pre ++ (c, binds, body) :: post) default_arm) E0 le' m' o.
   Proof.
-    intros sv tg res t le m pre.
+    intros sv tg res tagf le m pre.
     induction pre as [|lb pre IH];
       intros c binds body post default_arm Htg Hpre le' m' o Harm.
     - simpl. eapply exec_Sifthenelse.
@@ -499,15 +501,16 @@ Section Default.
   Qed.
 
   Lemma cascade_miss:
-    forall sv tg res t le m lbrs c0 default_arm,
-      le ! tg = Some (Vlong (Int64.repr (Z.of_nat (tag reg t c0)))) ->
-      Forall (fun lb => Int64.eq (Int64.repr (Z.of_nat (tag reg t c0)))
-                (Int64.repr (Z.of_nat (tag reg t (fst (fst lb))))) = false) lbrs ->
+    forall sv tg res tagf le m lbrs c0 default_arm,
+      le ! tg = Some (Vlong (Int64.repr (tagf c0))) ->
+      Forall (fun lb => Int64.eq (Int64.repr (tagf c0))
+                (Int64.repr (tagf (fst (fst lb)))) = false) lbrs ->
       forall le' m' o,
         Clight2.exec_stmt ge empty_env le m default_arm E0 le' m' o ->
-        Clight2.exec_stmt ge empty_env le m (cascade sv tg res t lbrs default_arm) E0 le' m' o.
+        Clight2.exec_stmt ge empty_env le m
+          (cascade sv tg res tagf lbrs default_arm) E0 le' m' o.
   Proof.
-    intros sv tg res t le m lbrs c0 default_arm Htg.
+    intros sv tg res tagf le m lbrs c0 default_arm Htg.
     induction lbrs as [|lb lbrs IH]; intros Hall le' m' o Hdef.
     - exact Hdef.
     - destruct lb as [[c' binds'] body']. simpl.
@@ -574,17 +577,25 @@ Section Default.
 
   Hypothesis tags_lt: forall t c, (Z.of_nat (tag reg t c) < Int64.modulus)%Z.
 
+  Lemma tagf_neq: forall (z1 z2: Z),
+    (0 <= z1 <= Int64.max_unsigned)%Z ->
+    (0 <= z2 <= Int64.max_unsigned)%Z ->
+    z1 <> z2 ->
+    Int64.eq (Int64.repr z1) (Int64.repr z2) = false.
+  Proof.
+    intros z1 z2 H1 H2 Hne. apply Int64.eq_false. intro Heq. apply Hne.
+    apply (f_equal Int64.unsigned) in Heq.
+    rewrite !Int64.unsigned_repr in Heq by assumption. exact Heq.
+  Qed.
+
   Lemma tageq_neq: forall t c1 c2,
     tag reg t c1 <> tag reg t c2 ->
-    Int64.eq (Int64.repr (Z.of_nat (tag reg t c1)))
-             (Int64.repr (Z.of_nat (tag reg t c2))) = false.
+    Int64.eq (Int64.repr (tagdefault t c1)) (Int64.repr (tagdefault t c2)) = false.
   Proof.
-    intros t c1 c2 Hne. apply Int64.eq_false. intro Heq. apply Hne.
-    apply Nat2Z.inj. apply (f_equal Int64.unsigned) in Heq.
-    rewrite !Int64.unsigned_repr in Heq
-      by (pose proof (tags_lt t c1); pose proof (tags_lt t c2);
-          unfold Int64.max_unsigned; lia).
-    exact Heq.
+    intros t c1 c2 Hne. unfold tagdefault. apply tagf_neq.
+    - pose proof (tags_lt t c1). unfold Int64.max_unsigned. lia.
+    - pose proof (tags_lt t c2). unfold Int64.max_unsigned. lia.
+    - intro Heq. apply Hne. apply Nat2Z.inj. exact Heq.
   Qed.
 
   Lemma uei_res_shape: forall t scrut_e lbrs def g sbody res_e g',
@@ -963,7 +974,7 @@ Section Default.
     { unfold G. apply Pos2Nat.inj_lt. rewrite pid_to_nat. simpl. lia. }
     set (psbody := Ssequence (Sset G psc)
                      (Ssequence (Sset (Pos.succ G) (slot G 0))
-                        (cascade G (Pos.succ G) (Pos.succ (Pos.succ G)) t plbrs
+                        (cascade G (Pos.succ G) (Pos.succ (Pos.succ G)) (tagdefault t) plbrs
                            (branch_arm G (Pos.succ (Pos.succ G)) [] (Sskip, pbad))))) in *.
     assert (Hmon: mon_ok (uei_top t psc plbrs (Sskip, pbad) pg)
                     (psbody, Etempvar (Pos.succ (Pos.succ G)) tvalp)
