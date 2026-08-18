@@ -14,8 +14,9 @@ Section ArrRel.
     exists b, Genv.find_symbol rge _malloc = Some b /\
       Genv.find_funct rge (Vptr b Ptrofs.zero)
         = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
+  Variable elt: S.typename.
   Hypothesis List_reg:
-    S.lookup_type SP.reg "List" = Some [("Nil", []); ("Cons", ["Char"; "List"])].
+    S.lookup_type SP.reg "List" = Some [("Nil", []); ("Cons", [elt; "List"])].
   Hypothesis tags_lt: forall t c, (Z.of_nat (tag SP.reg t c) < Int64.modulus)%Z.
 
   Variable inner_uci: S.typename -> S.cname -> constr_impl.
@@ -168,7 +169,8 @@ Lemma acval_rel_caelems: forall m xs x,
 Proof.
   intros m xs x H.
   assert (Hla: LowerClightArray.list_at SP.reg rge uei_top inv_top m (l2v xs) x)
-    by (eapply LowerClightArray.grel_list_inv; eauto using list_elems_l2v).
+    by (eapply (LowerClightArray.grel_list_inv SP.reg (fun _ => None) rge Hptr64 elt);
+        eauto using list_elems_l2v).
   destruct Hla as (b & q & es & ys & Hle & Hx & Hq0 & Hfit & Hae).
   rewrite (list_elems_l2v xs) in Hle. injection Hle as Hle. subst es.
   rewrite length_map in Hfit.

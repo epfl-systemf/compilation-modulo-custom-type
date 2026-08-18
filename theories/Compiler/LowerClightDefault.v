@@ -1091,6 +1091,8 @@ Section Default.
 
   Variable custom_funs: list (S.var * custom_impl).
 
+  Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
+
   Hypothesis uei_top_boxed: forall t, uei_top t = uei t.
   Hypothesis inv_top_boxed: forall m v x, boxed_inv m v x -> inv_top m v x.
 
@@ -1114,7 +1116,7 @@ Section Default.
         forall argtypes, S.has_constructor reg t c argtypes ->
         Forall2 S.value_has_type vs argtypes ->
         Forall (S.wf_value reg) vs ->
-        True ->
+        alloc_ok t c vs ->
         exists le' m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -1167,7 +1169,7 @@ Section Default.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some fid ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg (fun _ _ _ => True) Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel m) vs vals ->
       exists m' vres,
@@ -1179,7 +1181,7 @@ Section Default.
       S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
   Definition forward_sim_default :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge (fun _ _ _ => True) uci uei_top inv_top
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok uci uei_top inv_top
       custom_funs constrs_small uci_correct' uei_res_shape'
       fun_compiled forward_sim_funcall_custom Phi_wf.
 

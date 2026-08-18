@@ -140,6 +140,61 @@ Fixpoint bind_temps (bs: list var) {struct bs}: mon (list (var * ident)) :=
   | x :: r => i <- gensym tvalp ;; rest <- bind_temps r ;; ret ((x, i) :: rest)
   end.
 
+Lemma add_repr64: forall a b,
+    Int64.add (Int64.repr a) (Int64.repr b) = Int64.repr (a + b).
+Proof.
+  intros a b. unfold Int64.add. apply Int64.eqm_samerepr.
+  apply Int64.eqm_add; apply Int64.eqm_sym; apply Int64.eqm_unsigned_repr.
+Qed.
+
+Lemma mul_repr64: forall a b,
+    Int64.mul (Int64.repr a) (Int64.repr b) = Int64.repr (a * b).
+Proof.
+  intros a b. unfold Int64.mul. apply Int64.eqm_samerepr.
+  apply Int64.eqm_mult; apply Int64.eqm_sym; apply Int64.eqm_unsigned_repr.
+Qed.
+
+Lemma find_lbr_cons: forall c' binds' se' r c,
+    find_lbr ((c', binds', se') :: r) c
+    = if String.eqb c c' then Some (binds', se') else find_lbr r c.
+Proof.
+  intros. reflexivity.
+Qed.
+
+Lemma find_lbr_hit:
+  forall (reg: type_registry) (t0: typename)
+    (l pre post: list (cname * list (var * ident) * (statement * expr)))
+    (c: cname) (binds: list (var * ident)) (body: statement * expr),
+    l = (pre ++ (c, binds, body) :: post)%list ->
+    Forall (fun lb => tag reg t0 (fst (fst lb)) <> tag reg t0 c) pre ->
+    find_lbr l c = Some (binds, body).
+Proof.
+  intros reg t0 l pre. revert l. induction pre as [|lb pre IH];
+    intros l post c binds body Hl Hpre; subst l.
+  - simpl. rewrite String.eqb_refl. reflexivity.
+  - destruct lb as [[c' binds'] se']. simpl.
+    inversion Hpre as [|? ? Hne Hpre']; subst.
+    destruct (String.eqb c c') eqn:E.
+    + apply String.eqb_eq in E; subst c'. exfalso; apply Hne; reflexivity.
+    + eapply IH; [reflexivity | exact Hpre'].
+Qed.
+
+Lemma find_lbr_miss:
+  forall (reg: type_registry) (t0: typename)
+    (l: list (cname * list (var * ident) * (statement * expr)))
+    (c: cname),
+    Forall (fun lb => tag reg t0 (fst (fst lb)) <> tag reg t0 c) l ->
+    find_lbr l c = None.
+Proof.
+  intros reg t0 l c. induction l as [|lb l IH]; intros HF.
+  - reflexivity.
+  - destruct lb as [[c' binds'] se']. rewrite find_lbr_cons.
+    inversion HF as [|? ? Hne Hpre']; subst.
+    destruct (String.eqb c c') eqn:E.
+    + apply String.eqb_eq in E; subst c'. exfalso; apply Hne; reflexivity.
+    + apply IH; exact Hpre'.
+Qed.
+
 Definition res_get {A} {g: generator} (r: result A g): option (A * generator) :=
   match r with Res a g' _ => Some (a, g') | Err _ => None end.
 

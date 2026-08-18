@@ -772,7 +772,7 @@ Module CharPrint.
           S.has_constructor SP.reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value SP.reg) vs ->
-          True ->
+          SortCompile.Char.alloc_ok t c vs ->
         exists le' m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -883,7 +883,7 @@ Module CharPrint.
       SortCompile.Char.uei_top SortCompile.Char.uei_top_bool SortCompile.Char.uei_top_char
       SortCompile.Char.inv_top SortCompile.Char.inv_top_bool SortCompile.Char.inv_top_char
       SortCompile.Char.uei_top_default
-      inner_res_shape inner_uci_correct
+      inner_res_shape SortCompile.Char.alloc_ok inner_uci_correct
       SortCompile.constrs_small
       custom_funs fun_compiled'
       (forward_sim_funcall_custom_all ge Hptr64 SortCompile.Char.uei_top

@@ -163,7 +163,6 @@ Section CharCorrect.
 
   Variable inner_uci: S.typename -> S.cname -> constr_impl.
   Variable inner_uei: S.typename -> elim_impl.
-  Variable inner_inv: mem -> S.value -> val -> Prop.
 
   Variable uei_top: S.typename -> elim_impl.
   Hypothesis uei_top_bool: uei_top "Bool" = cuei reg inner_uei "Bool".
@@ -212,19 +211,7 @@ Section CharCorrect.
     intros. reflexivity.
   Qed.
 
-  Lemma add_repr64: forall a b,
-      Int64.add (Int64.repr a) (Int64.repr b) = Int64.repr (a + b).
-  Proof.
-    intros a b. unfold Int64.add. apply Int64.eqm_samerepr.
-    apply Int64.eqm_add; apply Int64.eqm_sym; apply Int64.eqm_unsigned_repr.
-  Qed.
 
-  Lemma mul_repr64: forall a b,
-      Int64.mul (Int64.repr a) (Int64.repr b) = Int64.repr (a * b).
-  Proof.
-    intros a b. unfold Int64.mul. apply Int64.eqm_samerepr.
-    apply Int64.eqm_mult; apply Int64.eqm_sym; apply Int64.eqm_unsigned_repr.
-  Qed.
 
   Lemma modu2_repr: forall N,
       (0 <= N < Int64.modulus)%Z ->
@@ -295,46 +282,8 @@ Section CharCorrect.
     lia.
   Qed.
 
-  Lemma find_lbr_cons: forall c' binds' se' r c,
-      find_lbr ((c', binds', se') :: r) c
-      = if String.eqb c c' then Some (binds', se') else find_lbr r c.
-  Proof.
-    intros. reflexivity.
-  Qed.
 
-  Lemma find_lbr_hit:
-    forall (t0: S.typename)
-      (l pre post: list (S.cname * list (S.var * ident) * (statement * expr)))
-      (c: S.cname) (binds: list (S.var * ident)) (body: statement * expr),
-      l = (pre ++ (c, binds, body) :: post)%list ->
-      Forall (fun lb => tag reg t0 (fst (fst lb)) <> tag reg t0 c) pre ->
-      find_lbr l c = Some (binds, body).
-  Proof.
-    intros t0 l pre. revert l. induction pre as [|lb pre IH];
-      intros l post c binds body Hl Hpre; subst l.
-    - simpl. rewrite String.eqb_refl. reflexivity.
-    - destruct lb as [[c' binds'] se']. simpl.
-      inversion Hpre as [|? ? Hne Hpre']; subst.
-      destruct (String.eqb c c') eqn:E.
-      + apply String.eqb_eq in E; subst c'. exfalso; apply Hne; reflexivity.
-      + eapply IH; [reflexivity | exact Hpre'].
-  Qed.
 
-  Lemma find_lbr_miss:
-    forall (t0: S.typename)
-      (l: list (S.cname * list (S.var * ident) * (statement * expr)))
-      (c: S.cname),
-      Forall (fun lb => tag reg t0 (fst (fst lb)) <> tag reg t0 c) l ->
-      find_lbr l c = None.
-  Proof.
-    intros t0 l c. induction l as [|lb l IH]; intros HF.
-    - reflexivity.
-    - destruct lb as [[c' binds'] se']. rewrite find_lbr_cons.
-      inversion HF as [|? ? Hne Hpre']; subst.
-      destruct (String.eqb c c') eqn:E.
-      + apply String.eqb_eq in E; subst c'. exfalso; apply Hne; reflexivity.
-      + apply IH; exact Hpre'.
-  Qed.
 
   Lemma sem_cast_tvalp_tulong: forall (m: mem) n,
       sem_cast (Vlong n) tvalp tulong m = Some (Vlong n).
@@ -633,7 +582,7 @@ Section CharCorrect.
       subst lbrs.
       rewrite uei_top_char in Hmon. unfold cuei in Hmon.
       replace (String.eqb "Char" "Char") with true in Hmon by reflexivity.
-      rewrite (find_lbr_hit "Char" _ pre post "MkChar" binds (sb, eb) eq_refl Hpre) in Hmon.
+      rewrite (find_lbr_hit reg "Char" _ pre post "MkChar" binds (sb, eb) eq_refl Hpre) in Hmon.
       do 3 (monadInv Hmon; monadInv EQ). monadInv Hmon.
       rewrite ?gen_next_mk.
       set (sv0 := gen_next g) in *.
@@ -677,7 +626,7 @@ Section CharCorrect.
       intros nbody scrut_e lbrs sd def_e g sbody res_e g' le Hmon Hev Halldist Hnb.
       rewrite uei_top_char in Hmon. unfold cuei in Hmon.
       replace (String.eqb "Char" "Char") with true in Hmon by reflexivity.
-      rewrite (find_lbr_miss "Char" lbrs "MkChar" Halldist) in Hmon.
+      rewrite (find_lbr_miss reg "Char" lbrs "MkChar" Halldist) in Hmon.
       do 3 (monadInv Hmon; monadInv EQ). monadInv Hmon.
       rewrite ?gen_next_mk.
       set (sv0 := gen_next g) in *.
@@ -838,14 +787,11 @@ Section CharCorrect.
   Hypothesis uei_top_default:
     forall t, t <> "Bool" -> t <> "Char" -> uei_top t = inner_uei t.
 
-  Hypothesis inv_top_default:
-    forall m t c vs x, t <> "Bool" -> t <> "Char" ->
-                  inner_inv m (S.VConstr t c vs) x ->
-                  inv_top m (S.VConstr t c vs) x.
-
   Hypothesis inner_res_shape: forall t scrut_e lbrs def g sbody res_e g',
       mon_ok (inner_uei t scrut_e lbrs def g) (sbody, res_e) g' ->
       exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
+
+  Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
 
   Hypothesis inner_uci_correct:
     forall t c exs g s re g',
@@ -861,7 +807,7 @@ Section CharCorrect.
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
-          True ->
+          alloc_ok t c vs ->
           exists le' m' x,
             Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
               mem_incr m m' /\
@@ -908,7 +854,7 @@ Section CharCorrect.
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
-          True ->
+          alloc_ok t c vs ->
           exists le' m' x,
             Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
               mem_incr m m' /\
@@ -918,7 +864,7 @@ Section CharCorrect.
               le_incr (gen_next g) le le' /\
               (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
-    intros t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf _.
+    intros t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf Halloc.
     destruct (String.eqb t "Bool") eqn:EB.
     - apply String.eqb_eq in EB; subst t. eapply uci_bool; eauto.
     - destruct (String.eqb t "Char") eqn:EC.
@@ -927,7 +873,7 @@ Section CharCorrect.
         assert (HtC: t <> "Char") by (apply String.eqb_neq; exact EC).
         unfold cuci in Hmon. rewrite EB, EC in Hmon.
         exact (inner_uci_correct t c exs g s re g' HtB HtC Hmon Hsmall le m vs xs
-                 Hflds Hvr argtypes Hhc Hwt Hwf I).
+                 Hflds Hvr argtypes Hhc Hwt Hwf Halloc).
   Qed.
 
   Hypothesis constrs_small:
@@ -961,7 +907,7 @@ Section CharCorrect.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some fid ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg (fun _ _ _ => True) Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel m) vs vals ->
       exists m' vres,
@@ -973,7 +919,7 @@ Section CharCorrect.
       S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
   Definition forward_sim_char :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge (fun _ _ _ => True) (cuci reg inner_uci) uei_top inv_top
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok (cuci reg inner_uci) uei_top inv_top
       custom_funs constrs_small uci_correct cuei_res_shape
       fun_compiled forward_sim_funcall_custom Phi_wf.
 

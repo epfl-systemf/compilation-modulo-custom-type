@@ -98,8 +98,9 @@ Section ArrayBackend.
     exists b, Genv.find_symbol ge _malloc = Some b /\
       Genv.find_funct ge (Vptr b Ptrofs.zero)
         = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
+  Variable elt: S.typename.
   Hypothesis List_reg:
-    S.lookup_type reg "List" = Some [("Nil", []); ("Cons", ["Char"; "List"])].
+    S.lookup_type reg "List" = Some [("Nil", []); ("Cons", [elt; "List"])].
   Hypothesis tags_lt: forall t c, (Z.of_nat (tag reg t c) < Int64.modulus)%Z.
 
   Fixpoint list_elems (v: S.value) : option (list S.value) :=
@@ -285,7 +286,7 @@ Section ArrayBackend.
     intros mm a b.
     change (Some (Vlong (Int64.add (Int64.repr a) (Int64.repr b)))
             = Some (Vlong (Int64.repr (a + b)))).
-    rewrite LowerClightChar.add_repr64. reflexivity.
+    rewrite add_repr64. reflexivity.
   Qed.
 
   Lemma sem_mul_repr: forall (mm: mem) a b,
@@ -295,7 +296,7 @@ Section ArrayBackend.
     intros mm a b.
     change (Some (Vlong (Int64.mul (Int64.repr a) (Int64.repr b)))
             = Some (Vlong (Int64.repr (a * b)))).
-    rewrite LowerClightChar.mul_repr64. reflexivity.
+    rewrite mul_repr64. reflexivity.
   Qed.
 
   Lemma eval_ptr_add: forall le m p b ob n,
@@ -366,7 +367,7 @@ Section ArrayBackend.
 
   Lemma list_ctor: forall c at0,
       S.has_constructor reg "List" c at0 ->
-      (c = "Nil" /\ at0 = []) \/ (c = "Cons" /\ at0 = ["Char"; "List"]).
+      (c = "Nil" /\ at0 = []) \/ (c = "Cons" /\ at0 = [elt; "List"]).
   Proof.
     intros c at0 [cs [Hlk Hin]]. rewrite List_reg in Hlk. injection Hlk as Hcs; subst cs.
     simpl in Hin. destruct Hin as [E|[E|F]]; [| |contradiction].
@@ -596,7 +597,7 @@ Section ArrayBackend.
           eval_expr ge empty_env le2 m2 te tx) ->
       grel m hv hx ->
       list_at m tv tx ->
-      S.value_has_type hv "Char" ->
+      S.value_has_type hv elt ->
       S.value_has_type tv "List" ->
       array_alloc_ok "List" "Cons" [hv; tv] ->
       exists le' m' x,
@@ -950,7 +951,7 @@ Section ArrayBackend.
       + intros m' Hincr.
         intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
                Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
-        pose proof (LowerClightChar.find_lbr_hit reg "List" lbrs pre post "Nil"
+        pose proof (find_lbr_hit reg "List" lbrs pre post "Nil"
                       binds (sb, eb) Hsplit Hpre) as Hfind.
         apply length_zero_iff_nil in Hlenb. subst binds.
         rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
@@ -998,7 +999,7 @@ Section ArrayBackend.
         rewrite (Hfr j Hj). apply Hframe2; exact HjN.
       + intros m' Hincr.
         intros nbody scrut_e lbrs sd def_e g sbody res_e g' le Hmon Hev Halldist Hnb.
-        pose proof (LowerClightChar.find_lbr_miss reg "List" lbrs "Nil" Halldist) as Hfind.
+        pose proof (find_lbr_miss reg "List" lbrs "Nil" Halldist) as Hfind.
         rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
         apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
         apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
@@ -1067,7 +1068,7 @@ Section ArrayBackend.
       + intros m' Hincr.
         intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
                Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
-        pose proof (LowerClightChar.find_lbr_hit reg "List" lbrs pre post "Cons"
+        pose proof (find_lbr_hit reg "List" lbrs pre post "Cons"
                       binds (sb, eb) Hsplit Hpre) as Hfind.
         destruct binds as [|[xh hid] [|[xt tid] [|? ?]]]; try (simpl in Hlenb; discriminate).
         simpl in Hnd, Hplt.
@@ -1156,7 +1157,7 @@ Section ArrayBackend.
         rewrite (Hfr j Hj). apply Hframe4; [exact Hjn | exact HjN].
       + intros m' Hincr.
         intros nbody scrut_e lbrs sd def_e g sbody res_e g' le Hmon Hev Halldist Hnb.
-        pose proof (LowerClightChar.find_lbr_miss reg "List" lbrs "Cons" Halldist) as Hfind.
+        pose proof (find_lbr_miss reg "List" lbrs "Cons" Halldist) as Hfind.
         rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
         apply bind_inv in Hmon as [sv [g1 [Esv Hmon]]]. apply gensym_inv in Esv as [Hsv Hg1].
         apply bind_inv in Hmon as [lv [g2 [Elv Hmon]]]. apply gensym_inv in Elv as [Hlv Hg2].
@@ -1414,6 +1415,10 @@ Section ArrayBackend.
       + exact Hae1.
   Qed.
 
+  Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
+  Hypothesis alloc_ok_list: forall c vs,
+      alloc_ok "List" c vs -> array_alloc_ok "List" c vs.
+
   Hypothesis inner_res_shape: forall t scrut_e lbrs def g sbody res_e g',
       mon_ok (inner_uei t scrut_e lbrs def g) (sbody, res_e) g' ->
       exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
@@ -1432,7 +1437,7 @@ Section ArrayBackend.
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
-          True ->
+          alloc_ok t c vs ->
         exists le' m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -1455,7 +1460,7 @@ Section ArrayBackend.
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
-          array_alloc_ok t c vs ->
+          alloc_ok t c vs ->
         exists le' m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -1492,7 +1497,8 @@ Section ArrayBackend.
           as (bt & qt & est & Hest & _).
         pose proof (grel_list_inv est m _ tx Hest Htvr) as Htla.
         destruct (uci_cons_correct he te hv (S.VConstr "List" tc0 targs0) hx tx
-                    g s re g' le m Hmon Htyhe Hhe Htyte Hte Hhvr Htla Hhvt Htvt Halloc)
+                    g s re g' le m Hmon Htyhe Hhe Htyte Hte Hhvr Htla Hhvt Htvt
+                    (alloc_ok_list "Cons" _ Halloc))
           as (le' & m' & x & Hexec & Hincr & Hev & Hla & Hple & Hfr & Hri).
         exists le', m', x.
         split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
@@ -1504,7 +1510,7 @@ Section ArrayBackend.
     - assert (HtL: t <> "List") by (apply String.eqb_neq; exact EList).
       unfold ccuci in Hmon. rewrite EList in Hmon.
       exact (inner_uci_correct t c exs g s re g' HtL Hmon Hsmall le m vs xs
-               Hflds Hvr argtypes Hhc Hwt Hwf I).
+               Hflds Hvr argtypes Hhc Hwt Hwf Halloc).
   Qed.
 
   Lemma cuei_res_shape: forall t scrut_e lbrs def g sbody res_e g',
@@ -1561,7 +1567,7 @@ Section ArrayBackend.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some fid ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg array_alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel m) vs vals ->
       exists m' vres,
@@ -1569,7 +1575,7 @@ Section ArrayBackend.
           mem_incr m m' /\ grel m' v vres.
 
   Definition forward_sim_array :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge array_alloc_ok (ccuci reg inner_uci) uei_top inv_top
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok (ccuci reg inner_uci) uei_top inv_top
       custom_funs constrs_small uci_correct cuei_res_shape
       fun_compiled forward_sim_funcall_custom Phi_wf.
 

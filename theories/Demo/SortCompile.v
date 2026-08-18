@@ -233,10 +233,12 @@ Module Default.
           mem_incr m m' /\ LowerClightCorrect.val_rel SP.reg ge uei_top inv_top m' v vres.
   Proof. intros. inv H0. Qed.
     
+  Definition alloc_ok: typename -> cname -> list value -> Prop := fun _ _ _ => True.
+
   Definition forward_sim_sort_default :=
     LowerClightDefault.forward_sim_default SP.reg fenv SP.program ge Hptr64
       uei_top inv_top malloc_link tags_lt constrs_small
-      custom_funs uei_top_boxed inv_top_boxed fun_compiled forward_sim_funcall_custom Phi_wf.
+      custom_funs alloc_ok uei_top_boxed inv_top_boxed fun_compiled forward_sim_funcall_custom Phi_wf.
 End Default.
 
 Module Char.
@@ -399,6 +401,8 @@ Module Char.
     inv Hf.
   Qed.
 
+  Definition alloc_ok: typename -> cname -> list value -> Prop := fun _ _ _ => True.
+
   Lemma inner_res_shape: forall t scrut_e lbrs def g sbody res_e g',
       mon_ok (inner_uei t scrut_e lbrs def g) (sbody, res_e) g' ->
       exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
@@ -421,7 +425,7 @@ Module Char.
           S.has_constructor SP.reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value SP.reg) vs ->
-          True ->
+          alloc_ok t c vs ->
         exists le' m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -451,7 +455,7 @@ Module Char.
       Bool_reg Char_reg
       inner_uci inner_uei
       uei_top uei_top_bool uei_top_char inv_top inv_top_bool inv_top_char
-      uei_top_default inner_res_shape inner_uci_correct constrs_small
+      uei_top_default inner_res_shape alloc_ok inner_uci_correct constrs_small
       custom_funs fun_compiled
       (Char_Le.forward_sim_funcall_custom_char_le ge fenv char_le_gen Hptr64
          Bool_reg Char_reg inner_uei uei_top uei_top_bool
@@ -464,15 +468,6 @@ Module CharArray.
 
   Lemma Hptr64: Archi.ptr64 = true.
   Proof. reflexivity. Qed.
-
-  Definition leaf_dec: value -> bool := fun _ => false.
-  Definition leaf_rel: mem -> value -> val -> Prop := fun _ _ _ => False.
-  Lemma leaf_incr: forall m v x,
-      leaf_rel m v x -> forall m', mem_incr m m' -> leaf_rel m' v x.
-  Proof. intros. auto. Qed.
-  Lemma leaf_casted: forall m v x,
-      leaf_rel m v x -> val_casted x tvalp.
-  Proof. intros. inversion H. Qed.
 
   #[local] Definition fenv := fun s =>
                 if s =? "not" then Some 20%positive
@@ -511,3 +506,47 @@ Module CharArray.
             [] Φ).
 
 End CharArray.
+
+Module ArrayDefault.
+  #[local] Definition Φ := SP.program.
+
+  Lemma Hptr64: Archi.ptr64 = true.
+  Proof. reflexivity. Qed.
+
+  #[local] Definition fenv := fun s =>
+                if s =? "not" then Some 20%positive
+                else if s =? "beq" then Some 21%positive
+                else if s =? "char_le" then Some 22%positive
+                else if s =? "insert" then Some 23%positive
+                else if s =? "sort" then Some 24%positive
+                else if s =? "print" then Some 26%positive
+                else if s =? "main" then Some 27%positive
+                else None.
+
+  Definition inner_uci := LowerClightDefault.uci SP.reg.
+  Definition inner_uei := LowerClightDefault.uei SP.reg.
+
+  #[local] Definition prog: res Clight.program :=
+    build_program fenv 100%positive
+      (LowerClightArray.ccuci SP.reg inner_uci)
+      (LowerClightArray.ccuei SP.reg inner_uei)
+      []
+      26%positive Φ.
+
+  Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
+  Proof. reflexivity. Qed.
+
+  Definition cprog : Clight.program :=
+    ltac:(let v := eval vm_compute in prog in
+          match v with OK ?p => exact p | _ => fail 1 "prog did not compile" end).
+
+  Definition name_table : list (ident * string) :=
+    Eval vm_compute in
+      ((_malloc, "malloc")
+       :: fold_right
+            (fun fd acc =>
+               let '(f, _, _, _) := fd in
+               match fenv f with Some i => (i, f) :: acc | None => acc end)
+            [] Φ).
+
+End ArrayDefault.
