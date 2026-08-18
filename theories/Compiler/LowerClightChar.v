@@ -4,7 +4,7 @@ Import ListNotations.
 From Source Require Import Calculus.
 From compcert Require Import Coqlib Maps Integers Values Memory AST Ctypes Cop.
 From compcert Require Import Clight ClightBigstep Events Globalenvs Errors.
-From Compiler Require Import LowerClight LowerClightCorrect LowerClightDefault.
+From Compiler Require Import LowerClight LowerClightCorrect LowerClightWF LowerClightDefault.
 
 Module S := Calculus.
 
@@ -85,6 +85,64 @@ Definition cuei (reg: S.type_registry) (inner_uei: S.typename -> elim_impl)
                         (LowerClightDefault.branch_arm sv res [] default_body))),
                Etempvar res tvalp)
          else inner_uei t scrut_e lbrs default_body.
+
+Lemma cuci_fresh: forall reg inner_uci,
+    (forall t c exs, trail_fresh (inner_uci t c exs)) ->
+    forall t c exs, trail_fresh (cuci reg inner_uci t c exs).
+Proof.
+  intros reg inner_uci Hinner t c exs. unfold cuci.
+  destruct (String.eqb t "Bool").
+  - destruct exs; [|apply trail_fresh_fail].
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros p. apply trail_fresh_ret.
+  - destruct (String.eqb t "Char").
+    + destruct (String.eqb c "MkChar"); [|apply trail_fresh_fail].
+      apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros p. apply trail_fresh_ret.
+    + apply Hinner.
+Qed.
+
+Lemma cuei_fresh: forall reg inner_uei,
+    (forall t se lbrs def, trail_fresh (inner_uei t se lbrs def)) ->
+    forall t se lbrs def, trail_fresh (cuei reg inner_uei t se lbrs def).
+Proof.
+  intros reg inner_uei Hinner t se lbrs def. unfold cuei.
+  destruct (String.eqb t "Char").
+  - apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros sv.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros cur.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros res.
+    apply trail_fresh_ret.
+  - destruct (String.eqb t "Bool").
+    + apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros sv.
+      apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros tg.
+      apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros res.
+      apply trail_fresh_ret.
+    + apply Hinner.
+Qed.
+
+Lemma cuci_typeof: forall reg inner_uci,
+    (forall t c exs s re g g', mon_ok (inner_uci t c exs g) (s, re) g' -> typeof re = tvalp) ->
+    forall t c exs s re g g', mon_ok (cuci reg inner_uci t c exs g) (s, re) g' -> typeof re = tvalp.
+Proof.
+  intros reg inner_uci Hinner t c exs s re g g' Hm. unfold cuci in Hm.
+  destruct (String.eqb t "Bool").
+  - destruct exs; [|monadInv Hm]. monadInv Hm; monadInv Hm. reflexivity.
+  - destruct (String.eqb t "Char").
+    + destruct (String.eqb c "MkChar"); [|monadInv Hm]. monadInv Hm; monadInv Hm. reflexivity.
+    + eapply Hinner; exact Hm.
+Qed.
+
+Lemma cuei_typeof: forall reg inner_uei,
+    (forall t se lbrs def s re g g',
+        mon_ok (inner_uei t se lbrs def g) (s, re) g' -> typeof re = tvalp) ->
+    forall t se lbrs def s re g g',
+      mon_ok (cuei reg inner_uei t se lbrs def g) (s, re) g' -> typeof re = tvalp.
+Proof.
+  intros reg inner_uei Hinner t se lbrs def s re g g' Hm. unfold cuei in Hm.
+  destruct (String.eqb t "Char").
+  - do 3 (monadInv Hm; monadInv EQ). monadInv Hm. reflexivity.
+  - destruct (String.eqb t "Bool").
+    + do 3 (monadInv Hm; monadInv EQ). monadInv Hm. reflexivity.
+    + eapply Hinner; exact Hm.
+Qed.
 
 Section CharCorrect.
 

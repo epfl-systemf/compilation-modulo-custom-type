@@ -6,7 +6,7 @@ Open Scope string_scope.
 From Source Require Import Calculus.
 From Demo Require Import SortProgram Char_Le PrintVerif.
 From Demo Require Import print_char_clightgen.
-From Compiler Require Import LowerClight LowerClightCorrect LowerClightDefault LowerClightChar.
+From Compiler Require Import LowerClight LowerClightCorrect LowerClightDefault LowerClightChar LowerClightWF.
 From Demo Require SortCompile.
 
 Module S := Calculus.
@@ -671,36 +671,7 @@ Ltac solve_mon_ok :=
     match rv with Res ?a0 ?g0 ?i => unify a a0; unify g g0; exists i; vm_compute; reflexivity end
   end.
 
-Ltac finish_fc :=
-  match goal with H : S.lookup_fun _ _ = Some _ |- _ => vm_compute in H; inversion H; subst; clear H end;
-  match goal with H : _ = Some _ |- _ => vm_compute in H; inversion H; subst; clear H end;
-  do 6 eexists; exists (mkgenerator 100%positive []); do 2 eexists;
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; repeat constructor; simpl; intuition congruence|];
-  split; [vm_compute; intros x y Hx Hy;
-          repeat (destruct Hx as [Hx|Hx]); repeat (destruct Hy as [Hy|Hy]);
-          subst; try discriminate; try contradiction|];
-  split; [vm_compute; reflexivity|];
-  split; [solve_mon_ok|];
-  split; [solve_mon_ok|];
-  vm_compute; reflexivity.
-
 Open Scope error_monad_scope.
-
-Definition build_program_ex
-  (fenv: S.var -> option ident) (first_temp: positive)
-  (uci: S.typename -> S.cname -> constr_impl) (uei: S.typename -> elim_impl)
-  (custom_funs: list (S.var * custom_impl))
-  (extra: list (ident * globdef Clight.fundef type))
-  (main_id: ident) (Phi: S.fundefs): res Clight.program :=
-  do defs <- lower_fundefs fenv first_temp uci uei custom_funs Phi;
-  let alldefs := LowerClight.malloc_def :: extra ++ defs in
-  Ctypes.make_program [] alldefs (map fst alldefs) main_id.
 
 Definition extra_defs: list (ident * globdef Clight.fundef type) :=
   (___stringlit_1, Gvar print_char_clightgen.v___stringlit_1) ::
@@ -863,17 +834,15 @@ Module CharPrint.
       mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
-    intros f fid xs body tlab Hf Hfind Hl. unfold fenv in Hf.
-    destruct (f =? "not") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "beq") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "char_le") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "insert") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "sort") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "print_char") eqn:E; [apply String.eqb_eq in E; subst f; vm_compute in Hfind; discriminate Hfind | clear E].
-    destruct (f =? "print_go") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "print") eqn:E; [apply String.eqb_eq in E; subst f; vm_compute in Hfind; discriminate Hfind | clear E].
-    destruct (f =? "main") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    inv Hf.
+    intros f fid xs body tlab Hf Hfind Hl.
+    eapply build_program_ex_fun_compiled with (ft := 100%positive) (main := 27%positive)
+                                             (extra := extra_defs);
+      eauto using LowerClightChar.cuci_fresh, LowerClightChar.cuei_fresh,
+                  LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
+    - vm_compute; reflexivity.
+    - vm_compute; repeat constructor; simpl; intuition congruence.
+    - apply LowerClightChar.cuci_typeof, LowerClightDefault.uci_typeof.
+    - apply LowerClightChar.cuei_typeof, LowerClightDefault.uei_typeof.
   Qed.
 
   Definition forward_sim_sort_char_print :=

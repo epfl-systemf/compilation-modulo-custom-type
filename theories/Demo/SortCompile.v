@@ -10,7 +10,7 @@ From compcert Require Import Globalenvs Coqlib Maps Events ClightBigstep.
 From Source Require Import Calculus.
 From Demo Require SortProgram.
 From Demo Require Import Char_Le.
-From Compiler Require Import LowerClight LowerClightCorrect.
+From Compiler Require Import LowerClight LowerClightCorrect LowerClightWF.
 
 From Compiler Require LowerClightDefault LowerClightChar LowerClightArray.
 
@@ -115,25 +115,6 @@ Ltac solve_mon_ok :=
     match rv with Res ?a0 ?g0 ?i => unify a a0; unify g g0; exists i; vm_compute; reflexivity end
   end.
 
-Ltac finish_fc :=
-  match goal with H : lookup_fun _ _ = Some _ |- _ => vm_compute in H; inversion H; subst; clear H end;
-  match goal with H : _ = Some _ |- _ => vm_compute in H; inversion H; subst; clear H end;
-  do 6 eexists; exists (mkgenerator 100%positive []); do 2 eexists;
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; reflexivity|];
-  split; [vm_compute; repeat constructor; simpl; intuition congruence|];
-  split; [vm_compute; intros x y Hx Hy;
-          repeat (destruct Hx as [Hx|Hx]); repeat (destruct Hy as [Hy|Hy]);
-          subst; try discriminate; try contradiction|];
-  split; [vm_compute; reflexivity|];
-  split; [solve_mon_ok|];
-  split; [solve_mon_ok|];
-  vm_compute; reflexivity.
-
 Module Default.
   #[local] Definition Φ := SP.program.
 
@@ -208,15 +189,13 @@ Module Default.
       mon_ok (lower_exp fenv (LowerClightDefault.uci SP.reg) (LowerClightDefault.uei SP.reg) rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
-    intros f fid xs body tlab Hf Hfind Hl. unfold fenv in Hf.
-    destruct (f =? "not") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "beq") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "char_le") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "insert") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "sort") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "print") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "main") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    inv Hf.
+    intros f fid xs body tlab Hf Hfind Hl.
+    eapply build_program_fun_compiled with (ft := 100%positive) (main := 26%positive);
+      eauto using LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
+    - vm_compute; reflexivity.
+    - vm_compute; repeat constructor; simpl; intuition congruence.
+    - apply LowerClightDefault.uci_typeof.
+    - apply LowerClightDefault.uei_typeof.
   Qed.
 
   Lemma forward_sim_funcall_custom:
@@ -390,15 +369,14 @@ Module Char.
       mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg inner_uci) uei_top rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
-    intros f fid xs body tlab Hf Hfind Hl. unfold fenv in Hf.
-    destruct (f =? "not") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "beq") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "char_le") eqn:E; [apply String.eqb_eq in E; subst f; vm_compute in Hfind; discriminate Hfind | clear E].
-    destruct (f =? "insert") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "sort") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "print") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    destruct (f =? "main") eqn:E; [apply String.eqb_eq in E; subst f; finish_fc | clear E].
-    inv Hf.
+    intros f fid xs body tlab Hf Hfind Hl.
+    eapply build_program_fun_compiled with (ft := 100%positive) (main := 26%positive);
+      eauto using LowerClightChar.cuci_fresh, LowerClightChar.cuei_fresh,
+                  LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
+    - vm_compute; reflexivity.
+    - vm_compute; repeat constructor; simpl; intuition congruence.
+    - apply LowerClightChar.cuci_typeof, LowerClightDefault.uci_typeof.
+    - apply LowerClightChar.cuei_typeof, LowerClightDefault.uei_typeof.
   Qed.
 
   Definition alloc_ok: typename -> cname -> list value -> Prop := fun _ _ _ => True.

@@ -4,7 +4,7 @@ Import ListNotations.
 From Source Require Import Calculus.
 From compcert Require Import Coqlib Maps Integers Values Memory AST Ctypes Cop.
 From compcert Require Import Clight ClightBigstep Events Globalenvs Errors.
-From Compiler Require Import LowerClight LowerClightCorrect LowerClightDefault.
+From Compiler Require Import LowerClight LowerClightCorrect LowerClightWF LowerClightDefault.
 From Compiler Require Import LowerClightChar ArrayCopy.
 
 Module S := Calculus.
@@ -86,6 +86,58 @@ Definition ccuei (reg: S.type_registry)
                    nil_arm cons_arm)),
            Etempvar res tvalp)
     else inner_uei t scrut_e lbrs default_body.
+
+Lemma ccuci_fresh: forall reg inner_uci,
+    (forall t c exs, trail_fresh (inner_uci t c exs)) ->
+    forall t c exs, trail_fresh (ccuci reg inner_uci t c exs).
+Proof.
+  intros reg inner_uci Hinner t c exs. unfold ccuci.
+  destruct (String.eqb t "List"); [|apply Hinner].
+  destruct (String.eqb c "Nil").
+  - destruct exs; [|apply trail_fresh_fail].
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros p. apply trail_fresh_ret.
+  - destruct (String.eqb c "Cons"); [|apply trail_fresh_fail].
+    destruct exs as [|he [|te [|? ?]]]; try apply trail_fresh_fail.
+    repeat (apply trail_fresh_bind; [apply trail_fresh_gensym|]; intros ?).
+    apply trail_fresh_ret.
+Qed.
+
+Lemma ccuei_fresh: forall reg inner_uei,
+    (forall t se lbrs def, trail_fresh (inner_uei t se lbrs def)) ->
+    forall t se lbrs def, trail_fresh (ccuei reg inner_uei t se lbrs def).
+Proof.
+  intros reg inner_uei Hinner t se lbrs def. unfold ccuei.
+  destruct (String.eqb t "List"); [|apply Hinner].
+  apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros sv.
+  apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros lv.
+  apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros res.
+  apply trail_fresh_ret.
+Qed.
+
+Lemma ccuci_typeof: forall reg inner_uci,
+    (forall t c exs s re g g', mon_ok (inner_uci t c exs g) (s, re) g' -> typeof re = tvalp) ->
+    forall t c exs s re g g', mon_ok (ccuci reg inner_uci t c exs g) (s, re) g' -> typeof re = tvalp.
+Proof.
+  intros reg inner_uci Hinner t c exs s re g g' Hm. unfold ccuci in Hm.
+  destruct (String.eqb t "List"); [|eapply Hinner; exact Hm].
+  destruct (String.eqb c "Nil").
+  - destruct exs; [|monadInv Hm]. monadInv Hm; monadInv Hm. reflexivity.
+  - destruct (String.eqb c "Cons"); [|monadInv Hm].
+    destruct exs as [|he [|te [|? ?]]]; try monadInv Hm.
+    repeat (apply bind_inv in Hm as [? [? [? Hm]]]).
+    apply ret_inv in Hm as [Hm _]. injection Hm as _ Hm. subst re. reflexivity.
+Qed.
+
+Lemma ccuei_typeof: forall reg inner_uei,
+    (forall t se lbrs def s re g g',
+        mon_ok (inner_uei t se lbrs def g) (s, re) g' -> typeof re = tvalp) ->
+    forall t se lbrs def s re g g',
+      mon_ok (ccuei reg inner_uei t se lbrs def g) (s, re) g' -> typeof re = tvalp.
+Proof.
+  intros reg inner_uei Hinner t se lbrs def s re g g' Hm. unfold ccuei in Hm.
+  destruct (String.eqb t "List"); [|eapply Hinner; exact Hm].
+  do 3 (monadInv Hm; monadInv EQ). monadInv Hm. reflexivity.
+Qed.
 
 Section ArrayBackend.
 

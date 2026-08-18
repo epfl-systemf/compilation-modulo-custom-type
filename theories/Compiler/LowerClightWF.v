@@ -8,6 +8,40 @@ From Compiler Require Import LowerClight.
 
 Module S := Calculus.
 
+Definition build_program_ex
+  (fenv: var -> option ident) (ft: positive)
+  (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (cf: list (var * custom_impl))
+  (extra: list (ident * globdef Clight.fundef type))
+  (main: ident) (Phi: fundefs): res Clight.program :=
+  do defs <- lower_fundefs fenv ft uci uei cf Phi;
+  let alldefs := malloc_def :: extra ++ defs in
+  Ctypes.make_program [] alldefs (map fst alldefs) main.
+
+Lemma build_program_ex_is_build_program:
+  forall fenv ft uci uei cf main Phi,
+    build_program_ex fenv ft uci uei cf [] main Phi
+    = build_program fenv ft uci uei cf main Phi.
+Proof. reflexivity. Qed.
+
+Lemma build_program_ex_defs:
+  forall fenv ft uci uei cf extra main Phi p,
+    build_program_ex fenv ft uci uei cf extra main Phi = OK p ->
+    exists defs,
+      lower_fundefs fenv ft uci uei cf Phi = OK defs /\
+        prog_defs p = malloc_def :: extra ++ defs /\
+        prog_main p = main.
+Proof.
+  intros fenv ft uci uei cf extra main Phi p H.
+  unfold build_program_ex in H.
+  destruct (lower_fundefs fenv ft uci uei cf Phi) as [defs|e] eqn:E; simpl in H; [|discriminate].
+  exists defs. split; [reflexivity|].
+  unfold Ctypes.make_program in H.
+  change (build_composite_env (@nil composite_definition))
+    with (@OK composite_env (Maps.PTree.empty composite)) in H.
+  cbn in H. inversion H; subst p. split; reflexivity.
+Qed.
+
 Lemma build_program_defs:
   forall fenv ft uci uei cf main Phi p,
     build_program fenv ft uci uei cf main Phi = OK p ->
@@ -353,9 +387,9 @@ Qed.
 Lemma type_of_params_map: forall ps, type_of_params ps = map snd ps.
 Proof. induction ps as [|[id ty] r IH]; simpl; [reflexivity|rewrite IH; reflexivity]. Qed.
 
-Lemma build_program_fun_compiled:
-  forall fenv ft uci uei cf main Phi p,
-    build_program fenv ft uci uei cf main Phi = OK p ->
+Lemma build_program_ex_fun_compiled:
+  forall fenv ft uci uei cf extra main Phi p,
+    build_program_ex fenv ft uci uei cf extra main Phi = OK p ->
     list_norepet (map fst (prog_defs p)) ->
     (forall t c exs, trail_fresh (uci t c exs)) ->
     (forall t se lbrs def, trail_fresh (uei t se lbrs def)) ->
@@ -377,11 +411,12 @@ Lemma build_program_fun_compiled:
           mon_ok (lower_exp fenv uci uei rho body g1) (s, e) g2 /\
           typeof e = tvalp.
 Proof.
-  intros fenv ft uci uei cf main Phi p Hok Hnr Hucifr Hueifr Hucity Hueity
+  intros fenv ft uci uei cf extra main Phi p Hok Hnr Hucifr Hueifr Hucity Hueity
     f fid xs body tlab Hfenv Hfind Hlk.
-  destruct (build_program_defs _ _ _ _ _ _ _ _ Hok) as [defs [Hlfs [Hpdefs _]]].
+  destruct (build_program_ex_defs _ _ _ _ _ _ _ _ _ Hok) as [defs [Hlfs [Hpdefs _]]].
   destruct (lower_fundefs_spec _ _ _ _ _ _ _ _ _ _ _ _ Hlfs Hfenv Hfind Hlk) as [fn [Hin Helf]].
-  assert (Hin': In (fid, Gfun (Internal fn)) (prog_defs p)) by (rewrite Hpdefs; right; exact Hin).
+  assert (Hin': In (fid, Gfun (Internal fn)) (prog_defs p))
+    by (rewrite Hpdefs; right; apply in_or_app; right; exact Hin).
   destruct (find_funct_of_In p fid (Internal fn) Hnr Hin') as [bfid [Hsym Hfunct]].
   destruct (lower_fundef_spec _ _ _ _ _ _ _ _ _ Helf)
     as [params [rho [s [e [g1 [g2 [Hbpm [Hlem Hfn]]]]]]]].
@@ -413,4 +448,33 @@ Proof.
   split; [exact Hbpm|].
   split; [exact Hlem|].
   eapply lower_exp_typed; eauto.
+Qed.
+
+Lemma build_program_fun_compiled:
+  forall fenv ft uci uei cf main Phi p,
+    build_program fenv ft uci uei cf main Phi = OK p ->
+    list_norepet (map fst (prog_defs p)) ->
+    (forall t c exs, trail_fresh (uci t c exs)) ->
+    (forall t se lbrs def, trail_fresh (uei t se lbrs def)) ->
+    (forall t c exs s re g g', mon_ok (uci t c exs g) (s, re) g' -> typeof re = tvalp) ->
+    (forall t se lbrs def s re g g', mon_ok (uei t se lbrs def g) (s, re) g' -> typeof re = tvalp) ->
+    forall f fid xs body tlab,
+      fenv f = Some fid ->
+      find (fun '(id, _) => String.eqb id f) cf = None ->
+      lookup_fun Phi f = Some (xs, body, tlab) ->
+      exists bfid fn params rho s e g0 g1 g2,
+        Genv.find_symbol (Clight.globalenv p) fid = Some bfid /\
+          Genv.find_funct (Clight.globalenv p) (Vptr bfid Ptrofs.zero) = Some (Internal fn) /\
+          fn_params fn = params /\ fn_vars fn = [] /\ fn_return fn = tvalp /\
+          type_of_function fn = ty_fn_n (length xs) /\
+          list_norepet (var_names (fn_params fn)) /\
+          list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
+          fn_body fn = Ssequence s (Sreturn (Some e)) /\
+          mon_ok (bind_params xs g0) (params, rho) g1 /\
+          mon_ok (lower_exp fenv uci uei rho body g1) (s, e) g2 /\
+          typeof e = tvalp.
+Proof.
+  intros fenv ft uci uei cf main Phi p Hok.
+  rewrite <- build_program_ex_is_build_program in Hok.
+  exact (build_program_ex_fun_compiled fenv ft uci uei cf [] main Phi p Hok).
 Qed.

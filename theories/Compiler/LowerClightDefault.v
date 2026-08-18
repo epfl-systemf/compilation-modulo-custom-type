@@ -4,7 +4,7 @@ Import ListNotations.
 From Source Require Import Calculus.
 From compcert Require Import Coqlib Maps Integers Values Memory AST Ctypes Cop.
 From compcert Require Import Clight ClightBigstep Events Globalenvs Errors.
-From Compiler Require Import LowerClight LowerClightCorrect.
+From Compiler Require Import LowerClight LowerClightCorrect LowerClightWF.
 
 Module S := Calculus.
 
@@ -456,6 +456,33 @@ Section Default.
              (Ssequence (Sset tg (slot sv 0))
                (cascade sv tg res (tagdefault t) lbrs (branch_arm sv res [] default_body))),
            Etempvar res tvalp).
+
+  Lemma uci_fresh: forall t c exs, trail_fresh (uci t c exs).
+  Proof.
+    intros t c exs. unfold uci.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|].
+    intros p. apply trail_fresh_ret.
+  Qed.
+
+  Lemma uei_fresh: forall t se lbrs def, trail_fresh (uei t se lbrs def).
+  Proof.
+    intros t se lbrs def. unfold uei.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros sv.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros tg.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros res.
+    apply trail_fresh_ret.
+  Qed.
+
+  Lemma uci_typeof: forall t c exs s re g g',
+      mon_ok (uci t c exs g) (s, re) g' -> typeof re = tvalp.
+  Proof. intros. unfold uci in H. monadInv H; monadInv H. reflexivity. Qed.
+
+  Lemma uei_typeof: forall t se lbrs def s re g g',
+      mon_ok (uei t se lbrs def g) (s, re) g' -> typeof re = tvalp.
+  Proof.
+    intros. unfold uei in H.
+    do 3 (monadInv H; monadInv EQ). monadInv H. reflexivity.
+  Qed.
 
   Lemma sem_eq_ulong: forall (m: mem) a b,
       sem_binary_operation ge Oeq (Vlong a) tulong (Vlong b) tulong m
