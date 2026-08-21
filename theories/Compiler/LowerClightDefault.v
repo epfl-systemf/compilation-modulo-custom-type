@@ -11,7 +11,7 @@ Module S := Calculus.
 Section Default.
 
   Variable reg: S.type_registry.
-  Variable fenv: S.var -> option ident.
+  Variable fenv: S.var -> option (ident * nat).
   Variable Phi: S.fundefs.
   Variable ge: genv.
   Hypothesis Hptr64: Archi.ptr64 = true.
@@ -191,18 +191,6 @@ Section Default.
       eapply Mem.perm_alloc_2; [ exact Halloc |].
       pose proof (size_chunk_pos Mptr). lia.
   Qed.
-
-  Definition c_long (z: Z): expr := Econst_long (Int64.repr z) tulong.
-
-  Definition slot (p: ident) (i: nat): expr :=
-    Ederef (Ebinop Oadd (Etempvar p (Tpointer tvalp noattr))
-                        (c_int (Z.of_nat i)) (Tpointer tvalp noattr)) tvalp.
-
-  Fixpoint store_fields (p: ident) (i: nat) (exs: list expr): statement :=
-    match exs with
-    | [] => Sskip
-    | e :: rest => Ssequence (Sassign (slot p (S i)) e) (store_fields p (S i) rest)
-    end.
 
   Definition uci (t: S.typename) (c: S.cname): constr_impl :=
     fun exs =>
@@ -1170,9 +1158,15 @@ Section Default.
     exact Hri.
   Qed.
 
+  Hypothesis fenv_arity:
+    forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      n = Datatypes.length xs.
+
   Hypothesis fun_compiled:
-    forall f fid xs body tlab,
-      fenv f = Some fid ->
+    forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = None ->
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       exists bfid fn params rho s e g0 g1 g2,
@@ -1187,14 +1181,14 @@ Section Default.
         list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
         fn_body fn = Ssequence s (Sreturn (Some e)) /\
         mon_ok (bind_params xs g0) (params, rho) g1 /\
-        mon_ok (lower_exp fenv uci uei_top rho body g1) (s, e) g2 /\
+        mon_ok (lower_exp fenv (LowerClight.prog_max_arity Phi) uci uei_top rho body g1) (s, e) g2 /\
         typeof e = tvalp.
 
   Hypothesis forward_sim_funcall_custom:
-    forall f fid fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v m vals,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
-      fenv f = Some fid ->
+      fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
@@ -1210,6 +1204,6 @@ Section Default.
   Definition forward_sim_default :=
     LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok uci uei_top inv_top
       custom_funs constrs_small uci_correct' uei_res_shape'
-      fun_compiled forward_sim_funcall_custom Phi_wf.
+      fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
 End Default.

@@ -17,6 +17,10 @@ Definition ty_malloc: type := Tfunction [tulong] tvoidptr cc_default.
 
 Definition c_int (z: Z): expr := Econst_int (Int.repr z) tint.
 
+
+Infix "·" := Ssequence (right associativity, at level 49).
+
+
 Fixpoint index_in (cs: list (cname * list typename)) (c: cname): option nat :=
   match cs with
   | [] => None
@@ -292,7 +296,8 @@ Qed.
 Section Lowering.
 
   Variable reg: type_registry.
-  Variable fenv: var -> option ident.
+  Variable fenv: var -> option (ident * nat).
+  Variable max_arity: nat.
   Variable first_temp: positive.
 
   (* Custom constructor implementation *)
@@ -317,7 +322,7 @@ Section Lowering.
     | x :: rest =>
         '(s1, ex)  <- lower_exp rho x ;;
         '(s2, exs) <- lower_args lower_exp rho rest ;;
-        ret (Ssequence s1 s2, ex :: exs)
+        ret (s1 · s2, ex :: exs)
     end.
 
   Fixpoint lower_targs (lower_exp: venv -> exp -> mon (statement * expr))
@@ -328,7 +333,7 @@ Section Lowering.
     | (_, x) :: rest =>
         '(s1, ex)  <- lower_exp rho x ;;
         '(s2, exs) <- lower_targs lower_exp rho rest ;;
-        ret (Ssequence s1 s2, ex :: exs)
+        ret (s1 · s2, ex :: exs)
     end.
 
   Fixpoint lower_brs (lower_exp: venv -> exp -> mon (statement * expr))
@@ -343,7 +348,34 @@ Section Lowering.
         ret ((c, binds, (sb, eb)) :: others)
     end.
 
-  Fixpoint lower_exp (rho: venv) (e: exp) {struct e}: mon (statement * expr) :=
+  Definition c_long (z: Z): expr := Econst_long (Int64.repr z) tulong.
+
+  Definition slot (p: ident) (i: nat): expr :=
+    Ederef (Ebinop Oadd (Etempvar p (Tpointer tvalp noattr))
+                        (c_int (Z.of_nat i)) (Tpointer tvalp noattr)) tvalp.
+
+  Fixpoint store_fields (p: ident) (i: nat) (exs: list expr): statement :=
+    match exs with
+    | [] => Sskip
+    | e :: rest => Sassign (slot p (S i)) e · store_fields p (S i) rest
+    end.
+  
+  Fixpoint apply_cascade (s: nat -> statement) (n: nat) :=
+    match n with
+    | 0 => LScons (Some (Z.of_nat n)) (s 0) LSnil
+    | S n => LScons (Some (Z.of_nat (S n))) (s (S n)) (apply_cascade s n)
+    end.
+
+  Fixpoint rev_slots (p: ident) (i n: nat): list expr :=
+    match n with
+    | 0 => []
+    | S n' => slot p (i + n) :: rev_slots p i n'
+    end.
+
+  Definition slots (p: ident) (i n: nat): list expr :=
+    rev (rev_slots p i n).
+
+  Fixpoint lower_exp (rho: venv) (e: exp): mon (statement * expr) :=
     match e with
     | Var x =>
         match lookup_venv rho x with
@@ -355,35 +387,67 @@ Section Lowering.
         '(s1, ex1) <- lower_exp rho e1 ;;
         i <- gensym tvalp ;;
         '(s2, ex2) <- lower_exp ((x, i) :: rho) e2 ;;
-        ret (Ssequence s1 (Ssequence (Sset i ex1) s2), ex2)
+        ret (s1 · Sset i ex1 · s2, ex2)
 
     | Call f args =>
         match fenv f with
-        | Some fid =>
-            '(sa, exs)  <- lower_args lower_exp rho args ;;
+        | Some (fid, n) =>
+            '(sa, exs) <- lower_args lower_exp rho args ;;
             r <- gensym tvalp ;;
-            ret (Ssequence sa (Scall (Some r) (Evar fid (ty_fn_n (List.length exs))) exs),
+            ret (sa · Scall (Some r) (Evar fid (ty_fn_n n)) exs,
                 Etempvar r tvalp)
         | None => fail (msg "lower_exp: unbound function in Call")
         end
 
     | Constr t c targs =>
-        '(sa, exs)  <- lower_targs lower_exp rho targs ;;
+        '(sa, exs) <- lower_targs lower_exp rho targs ;;
         '(sk, cell) <- user_constr_impl t c exs;;
-        ret (Ssequence sa sk, cell)
+        ret (sa · sk, cell)
 
     | Elim t scrut branches default =>
         '(ss, scrut_e) <- lower_exp rho scrut ;;
-        '(sd, def_e)   <- lower_exp rho default ;;
+        '(sd, def_e) <- lower_exp rho default ;;
         lowered_brs <- lower_brs lower_exp rho branches ;;
         '(sbody, res_e) <- user_elim_impl t scrut_e lowered_brs (sd, def_e) ;;
-        ret (Ssequence ss sbody, res_e)
+        ret (ss · sbody, res_e)
 
-    | Thunk f args => fail (msg "lower_exp: Thunk not handled")
+    | Thunk f args =>
+        match fenv f with
+        | Some (fid, n) => 
+            '(sa, exs) <- lower_args lower_exp rho args ;;
+            p <- gensym tvalp ;;
+            ret (Scall (Some p) (Evar _malloc ty_malloc)
+                   [Esizeof (Tarray tvalp (2 + Z.of_nat (length exs)) noattr) tulong] ·
+                   Sassign (slot p 0) (Evar fid (ty_fn_n n)) ·
+                   Sassign (slot p 1) (c_int (Z.of_nat (length exs))) ·
+                   store_fields p 1 exs,
+                Etempvar p tvalp)
+        | None => fail (msg "lower_exp: unbound function in Thunk")
+        end
 
-    | Apply ek args => fail (msg "lower_exp: Apply not handled")
+    | Apply ek args =>
+        '(sf, k) <- lower_exp rho ek ;;
+        '(sa, exs) <- lower_args lower_exp rho args ;;
+        kargs <- gensym tvalp ;;
+        f <- gensym tvalp ;;
+        cnt <- gensym tulong ;;
+        r <- gensym tvalp ;;
+        ret (sf ·
+               sa ·
+               Sset kargs k ·
+               Sset f (slot kargs 0) ·
+               Sset cnt (slot kargs 1) ·
+               Sswitch (Ebinop Oadd (Etempvar cnt tulong) (c_long (Z.of_nat (length args))) tulong)
+               (apply_cascade
+                  (fun n => Scall
+                           (Some r)
+                           (Etempvar f (ty_fn_n n))
+                           (slots kargs 1 (n - length exs) ++ exs) ·
+                           Sbreak)
+                  max_arity),
+            Etempvar r tvalp)
     end.
-
+  
   Definition run {A} (m: mon A): res (A * generator) :=
     match m (mkgenerator first_temp []) with
     | Res a s' _ => OK (a, s')
@@ -399,7 +463,7 @@ Section Lowering.
     | OK (params, s, e, final) =>
         OK (mkfunction tvalp cc_default params []
               (rev (gen_trail final))
-              (Ssequence s (Sreturn (Some e))))
+              (s · Sreturn (Some e)))
     | Error m => Error m
     end.
 
@@ -411,7 +475,7 @@ Section Lowering.
     | fd :: rest =>
         let '(f, _, _, _) := fd in
         match fenv f with
-        | Some fid =>
+        | Some (fid, _) =>
             (* If we have a custom implementation for [f], we use it;
                otherwise, we compile its body normally *)
             match find (fun '(id, _) => String.eqb id f) custom_funs with
@@ -434,21 +498,32 @@ Open Scope error_monad_scope.
 Definition malloc_def: ident * globdef fundef type :=
   (_malloc, Gfun (Ctypes.External EF_malloc [tulong] tvoidptr cc_default)).
 
+Definition prog_max_arity (Phi: fundefs): nat :=
+  fold_left (fun a '(_, xs, _, _) => Nat.max a (length xs)) Phi 0.
+
 Definition build_program
-  (fenv: var -> option ident) (first_temp: positive)
+  (fenv: var -> option (ident * nat)) (first_temp: positive)
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
   (custom_funs: list (var * custom_impl))
   (main_id: ident) (Phi: fundefs): res Clight.program :=
-  do defs <- lower_fundefs fenv first_temp uci uei custom_funs Phi;
+  do defs <- lower_fundefs fenv (prog_max_arity Phi)
+              first_temp uci uei custom_funs Phi;
   let alldefs := malloc_def :: defs in
   Ctypes.make_program [] alldefs (map fst alldefs) main_id.
 
 Definition prog_fun_base: positive := 100%positive.
 
-Fixpoint assign_funs (Phi: fundefs) (next: positive): venv :=
+Definition fenv_map: Type := list (var * (ident * nat)).
+Fixpoint lookup_fenv (al: fenv_map) (x: var): option (ident * nat) :=
+  match al with
+  | [] => None
+  | (y, v) :: r => if String.eqb x y then Some v else lookup_fenv r x
+  end.
+
+Fixpoint assign_funs (Phi: fundefs) (next: positive): fenv_map :=
   match Phi with
   | [] => []
-  | (f, _, _, _) :: rest => (f, next) :: assign_funs rest (Pos.succ next)
+  | (f, xs, _, _) :: rest => (f, (next, length xs)) :: assign_funs rest (Pos.succ next)
   end.
 
 Definition build_program_auto
@@ -457,8 +532,8 @@ Definition build_program_auto
   (Phi: fundefs): res Clight.program :=
   let al := assign_funs Phi prog_fun_base in
   let first_temp := Pos.add prog_fun_base (Pos.of_nat (length Phi)) in
-  match lookup_venv al "main"%string with
-  | Some main_id =>
-      build_program (lookup_venv al) first_temp uci uei custom_funs main_id Phi
+  match lookup_fenv al "main"%string with
+  | Some (main_id, _) =>
+      build_program (lookup_fenv al) first_temp uci uei custom_funs main_id Phi
   | None => Error (msg "build_program_auto: missing main")
   end.

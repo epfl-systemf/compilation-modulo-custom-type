@@ -132,13 +132,13 @@ Module Default.
   Proof. intros. exact H. Qed.
 
   #[local] Definition fenv := fun s =>
-                if s =? "not" then Some 20%positive
-                else if s =? "beq" then Some 21%positive
-                else if s =? "char_le" then Some 22%positive
-                else if s =? "insert" then Some 23%positive
-                else if s =? "sort" then Some 24%positive
-                else if s =? "print" then Some 25%positive
-                else if s =? "main" then Some 26%positive
+                if s =? "not" then Some (20%positive, 1%nat)
+                else if s =? "beq" then Some (21%positive, 2%nat)
+                else if s =? "char_le" then Some (22%positive, 2%nat)
+                else if s =? "insert" then Some (23%positive, 2%nat)
+                else if s =? "sort" then Some (24%positive, 1%nat)
+                else if s =? "print" then Some (25%positive, 1%nat)
+                else if s =? "main" then Some (26%positive, 0%nat)
                 else None.
 
   #[local] Definition prog: res Clight.program :=
@@ -162,7 +162,7 @@ Module Default.
        :: fold_right
             (fun fd acc =>
                let '(f, _, _, _) := fd in
-               match fenv f with Some i => (i, f) :: acc | None => acc end)
+               match fenv f with Some (i, _) => (i, f) :: acc | None => acc end)
             [] Φ).
 
   Lemma malloc_link :
@@ -173,8 +173,26 @@ Module Default.
 
   #[local] Definition custom_funs: list (var * custom_impl) := [].
 
-  Lemma fun_compiled: forall f fid xs body tlab,
-    fenv f = Some fid ->
+  Lemma fenv_arity: forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      lookup_fun SP.program f = Some (xs, body, tlab) ->
+      n = Datatypes.length xs.
+  Proof.
+    intros f fid n xs body tlab Hf Hl.
+    unfold fenv in Hf.
+    repeat match goal with
+           | H : (if (?x =? ?y)%string then _ else _) = Some _ |- _ =>
+               let E := fresh "E" in
+               destruct ((x =? y)%string) eqn:E;
+               [ apply String.eqb_eq in E; subst;
+                 vm_compute in H, Hl; inversion H; inversion Hl; reflexivity
+               | clear E ]
+           end.
+    discriminate Hf.
+  Qed.
+
+  Lemma fun_compiled: forall f fid n xs body tlab,
+    fenv f = Some (fid, n) ->
     find (fun '(id, _) => String.eqb id f) custom_funs = None ->
     lookup_fun SP.program f = Some (xs, body, tlab) ->
     exists bfid fn params rho s e g0 g1 g2,
@@ -186,10 +204,10 @@ Module Default.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClightDefault.uci SP.reg) (LowerClightDefault.uei SP.reg) rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClight.prog_max_arity SP.program) (LowerClightDefault.uci SP.reg) (LowerClightDefault.uei SP.reg) rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
-    intros f fid xs body tlab Hf Hfind Hl.
+    intros f fid n xs body tlab Hf Hfind Hl.
     eapply build_program_fun_compiled with (ft := 100%positive) (main := 26%positive);
       eauto using LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
     - vm_compute; reflexivity.
@@ -199,10 +217,10 @@ Module Default.
   Qed.
 
   Lemma forward_sim_funcall_custom:
-    forall f fid fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v m vals,
       S.lookup_fun SP.program f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
-      fenv f = Some fid ->
+      fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval SP.reg (fun _ _ _ => True) SP.program (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value SP.reg) vs ->
@@ -217,7 +235,7 @@ Module Default.
   Definition forward_sim_sort_default :=
     LowerClightDefault.forward_sim_default SP.reg fenv SP.program ge Hptr64
       uei_top inv_top malloc_link tags_lt constrs_small
-      custom_funs alloc_ok uei_top_boxed inv_top_boxed fun_compiled forward_sim_funcall_custom Phi_wf.
+      custom_funs alloc_ok uei_top_boxed inv_top_boxed fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 End Default.
 
 Module Char.
@@ -279,13 +297,13 @@ Module Char.
   Qed.
 
   #[local] Definition fenv := fun s =>
-                if s =? "not" then Some 20%positive
-                else if s =? "beq" then Some 21%positive
-                else if s =? "char_le" then Some 22%positive
-                else if s =? "insert" then Some 23%positive
-                else if s =? "sort" then Some 24%positive
-                else if s =? "print" then Some 25%positive
-                else if s =? "main" then Some 26%positive
+                if s =? "not" then Some (20%positive, 1%nat)
+                else if s =? "beq" then Some (21%positive, 2%nat)
+                else if s =? "char_le" then Some (22%positive, 2%nat)
+                else if s =? "insert" then Some (23%positive, 2%nat)
+                else if s =? "sort" then Some (24%positive, 1%nat)
+                else if s =? "print" then Some (25%positive, 1%nat)
+                else if s =? "main" then Some (26%positive, 0%nat)
                 else None.
                                                           
   Definition char_le_gen: custom_impl := fun rho =>
@@ -317,12 +335,12 @@ Module Char.
 
   Definition ge : genv := Clight.globalenv cprog.
 
-  Lemma char_le_install: forall fid,
-    fenv "char_le" = Some fid ->
+  Lemma char_le_install: forall fid n,
+    fenv "char_le" = Some (fid, n) ->
     exists b, Genv.find_symbol ge fid = Some b /\
               Genv.find_funct_ptr ge b = Some (Internal (Char_Le.char_le_fn cl_a cl_b)).
   Proof.
-    intros fid Hf. vm_compute in Hf. inversion Hf; subst.
+    intros fid n Hf. vm_compute in Hf. inversion Hf; subst.
     eexists; split; vm_compute; reflexivity.
   Qed.
 
@@ -332,7 +350,7 @@ Module Char.
        :: fold_right
             (fun fd acc =>
                let '(f, _, _, _) := fd in
-               match fenv f with Some i => (i, f) :: acc | None => acc end)
+               match fenv f with Some (i, _) => (i, f) :: acc | None => acc end)
             [] Φ).
 
   Lemma malloc_link :
@@ -353,8 +371,26 @@ Module Char.
   Lemma Hbool_true: tag SP.reg "Bool" "True" = 1%nat.
   Proof. vm_compute; reflexivity. Qed.
 
-  Lemma fun_compiled: forall f fid xs body tlab,
-    fenv f = Some fid ->
+  Lemma fenv_arity: forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      lookup_fun SP.program f = Some (xs, body, tlab) ->
+      n = Datatypes.length xs.
+  Proof.
+    intros f fid n xs body tlab Hf Hl.
+    unfold fenv in Hf.
+    repeat match goal with
+           | H : (if (?x =? ?y)%string then _ else _) = Some _ |- _ =>
+               let E := fresh "E" in
+               destruct ((x =? y)%string) eqn:E;
+               [ apply String.eqb_eq in E; subst;
+                 vm_compute in H, Hl; inversion H; inversion Hl; reflexivity
+               | clear E ]
+           end.
+    discriminate Hf.
+  Qed.
+
+  Lemma fun_compiled: forall f fid n xs body tlab,
+    fenv f = Some (fid, n) ->
     find (fun '(id, _) => String.eqb id f) custom_funs = None ->
     lookup_fun SP.program f = Some (xs, body, tlab) ->
     exists bfid fn params rho s e g0 g1 g2,
@@ -366,10 +402,10 @@ Module Char.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg inner_uci) uei_top rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClight.prog_max_arity SP.program) (LowerClightChar.cuci SP.reg inner_uci) uei_top rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
-    intros f fid xs body tlab Hf Hfind Hl.
+    intros f fid n xs body tlab Hf Hfind Hl.
     eapply build_program_fun_compiled with (ft := 100%positive) (main := 26%positive);
       eauto using LowerClightChar.cuci_fresh, LowerClightChar.cuei_fresh,
                   LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
@@ -434,7 +470,7 @@ Module Char.
       inner_uci inner_uei
       uei_top uei_top_bool uei_top_char inv_top inv_top_bool inv_top_char
       uei_top_default inner_res_shape alloc_ok inner_uci_correct constrs_small
-      custom_funs fun_compiled
+      custom_funs fenv_arity fun_compiled
       (Char_Le.forward_sim_funcall_custom_char_le ge fenv char_le_gen Hptr64
          Bool_reg Char_reg inner_uei uei_top uei_top_bool
          inv_top inv_top_bool inv_top_char cl_a cl_b cl_ne char_le_install)
@@ -448,13 +484,13 @@ Module CharArray.
   Proof. reflexivity. Qed.
 
   #[local] Definition fenv := fun s =>
-                if s =? "not" then Some 20%positive
-                else if s =? "beq" then Some 21%positive
-                else if s =? "char_le" then Some 22%positive
-                else if s =? "insert" then Some 23%positive
-                else if s =? "sort" then Some 24%positive
-                else if s =? "print" then Some 26%positive
-                else if s =? "main" then Some 27%positive
+                if s =? "not" then Some (20%positive, 1%nat)
+                else if s =? "beq" then Some (21%positive, 2%nat)
+                else if s =? "char_le" then Some (22%positive, 2%nat)
+                else if s =? "insert" then Some (23%positive, 2%nat)
+                else if s =? "sort" then Some (24%positive, 1%nat)
+                else if s =? "print" then Some (26%positive, 1%nat)
+                else if s =? "main" then Some (27%positive, 0%nat)
                 else None.
                                                           
   Definition inner_uci := LowerClightChar.cuci SP.reg (LowerClightDefault.uci SP.reg).
@@ -480,7 +516,7 @@ Module CharArray.
        :: fold_right
             (fun fd acc =>
                let '(f, _, _, _) := fd in
-               match fenv f with Some i => (i, f) :: acc | None => acc end)
+               match fenv f with Some (i, _) => (i, f) :: acc | None => acc end)
             [] Φ).
 
 End CharArray.
@@ -492,13 +528,13 @@ Module ArrayDefault.
   Proof. reflexivity. Qed.
 
   #[local] Definition fenv := fun s =>
-                if s =? "not" then Some 20%positive
-                else if s =? "beq" then Some 21%positive
-                else if s =? "char_le" then Some 22%positive
-                else if s =? "insert" then Some 23%positive
-                else if s =? "sort" then Some 24%positive
-                else if s =? "print" then Some 26%positive
-                else if s =? "main" then Some 27%positive
+                if s =? "not" then Some (20%positive, 1%nat)
+                else if s =? "beq" then Some (21%positive, 2%nat)
+                else if s =? "char_le" then Some (22%positive, 2%nat)
+                else if s =? "insert" then Some (23%positive, 2%nat)
+                else if s =? "sort" then Some (24%positive, 1%nat)
+                else if s =? "print" then Some (26%positive, 1%nat)
+                else if s =? "main" then Some (27%positive, 0%nat)
                 else None.
 
   Definition inner_uci := LowerClightDefault.uci SP.reg.
@@ -524,7 +560,7 @@ Module ArrayDefault.
        :: fold_right
             (fun fd acc =>
                let '(f, _, _, _) := fd in
-               match fenv f with Some i => (i, f) :: acc | None => acc end)
+               match fenv f with Some (i, _) => (i, f) :: acc | None => acc end)
             [] Φ).
 
 End ArrayDefault.

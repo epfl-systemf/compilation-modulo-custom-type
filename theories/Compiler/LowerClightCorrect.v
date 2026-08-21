@@ -138,8 +138,9 @@ Qed.
 Section Correctness.
 
   Variable reg: S.type_registry.
-  Variable fenv: S.var -> option ident.
+  Variable fenv: S.var -> option (ident * nat).
   Variable Phi: S.fundefs.
+  Definition max_arity: nat := prog_max_arity Phi.
   Variable ge: genv.
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
 
@@ -417,7 +418,7 @@ Section Correctness.
     forall rho le m s re g g',
       env_rel rho sigma le m ->
       venv_below rho (gen_next g) ->
-      mon_ok (lower_exp fenv uci uei rho e g) (s, re) g' ->
+      mon_ok (lower_exp fenv max_arity uci uei rho e g) (s, re) g' ->
       exists le' m' vx,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -621,9 +622,15 @@ Section Correctness.
   Hint Resolve bind_params_correct: lower_clight.
 
   (* Some well-formedness properties about compiled functions *)
+  Hypothesis fenv_arity:
+    forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      n = Datatypes.length xs.
+
   Hypothesis fun_compiled:
-    forall f fid xs body tlab,
-      fenv f = Some fid ->
+    forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = None ->
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       exists bfid fn params rho s e g0 g1 g2,
@@ -638,7 +645,7 @@ Section Correctness.
           list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
           fn_body fn = Ssequence s (Sreturn (Some e)) /\
           mon_ok (bind_params xs g0) (params, rho) g1 /\
-          mon_ok (lower_exp fenv uci uei rho body g1) (s, e) g2 /\
+          mon_ok (lower_exp fenv max_arity uci uei rho body g1) (s, e) g2 /\
           typeof e = tvalp.
 
   Lemma lookup_venv_in: forall rho y i,
@@ -651,19 +658,19 @@ Section Correctness.
   Qed.
 
   Lemma forward_sim_funcall:
-    forall f xs body tlab vs v m vals fid,
+    forall f xs body tlab vs v m vals fid n,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       Datatypes.length xs = Datatypes.length vs ->
       sim (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall2 (val_rel m) vs vals ->
-      fenv f = Some fid ->
+      fenv f = Some (fid, n) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = None ->
       exists m' vres,
         has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
           mem_incr m m' /\ val_rel m' v vres.
   Proof.
-    intros f xs body tlab vs v m vals fid Hlk Hlen IHbody Hvr Ef Ecustom.
-    destruct (fun_compiled f fid xs body tlab Ef Ecustom Hlk)
+    intros f xs body tlab vs v m vals fid n Hlk Hlen IHbody Hvr Ef Ecustom.
+    destruct (fun_compiled f fid n xs body tlab Ef Ecustom Hlk)
       as (bfid & fn & params & rho & s & e & g0 & g1 & g2 &
             Hsym & Hfunct & Hparams & Hvars & Hretty & Htyfn & Hnorepet & Hdisj &
             Hbody & Hbp & Hle & Htye).
@@ -746,7 +753,7 @@ Section Correctness.
 
   Definition lower_args_tl (rho: venv) (es: list S.exp):
     mon (statement * list expr) :=
-    lower_args (lower_exp fenv uci uei) rho es.
+    lower_args (lower_exp fenv max_arity uci uei) rho es.
 
   Definition sim_args (sigma: S.env) (es: list S.exp) (vs: list S.value): Prop :=
     forall rho le m sa exs g g',
@@ -810,10 +817,10 @@ Section Correctness.
   Qed.
 
   Hypothesis forward_sim_funcall_custom:
-    forall f fid fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v m vals,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
-      fenv f = Some fid ->
+      fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
@@ -834,16 +841,17 @@ Section Correctness.
   Proof.
     intros * LK E LEN IH WFVS SA ? * ENV BELOW LOW.
     simpl in LOW.
-    destruct (fenv f) as [fid|] eqn:Ef; monadInv LOW.
+    destruct (fenv f) as [[fid n]|] eqn:Ef; monadInv LOW.
     monadInv LOW. monadInv LOW.
     eapply gensym_inv in EQ0 as [? ?]; subst.
+    pose proof (fenv_arity _ _ _ _ _ _ Ef LK) as Hnar; subst n.
     exploit SA; eauto.
     intros (le1 & m1 & vals & Hexec1 & INCR & EVALS & RELS & Henv1 & Hple1 & Hframe1 & ?).
     assert (LEN': Datatypes.length xs = Datatypes.length b).
     { rewrite LEN, (Forall2_length RELS), <- (Forall2_length EVALS). reflexivity. }
     exploit forward_sim_funcall_custom; eauto.
     intros (m2 & vres & CALL & INCR' & Hvres).
-    rewrite LEN' in CALL. unfold ty_fn_n in CALL.
+    rewrite LEN' in CALL |- *. unfold ty_fn_n in CALL.
     assert (Htyp: Forall (fun e => typeof e = tvalp) b).
     { eapply Forall_impl; eauto. intros ? [? [-> _]]; auto. }
     eexists; exists m2; exists vres.
@@ -867,16 +875,17 @@ Section Correctness.
   Proof.
     intros * LK E LEN IH SA ? * ENV BELOW LOW.
     simpl in LOW.
-    destruct (fenv f) as [fid|] eqn:Ef; monadInv LOW.
+    destruct (fenv f) as [[fid n]|] eqn:Ef; monadInv LOW.
     monadInv LOW. monadInv LOW.
     eapply gensym_inv in EQ0 as [? ?]; subst.
+    pose proof (fenv_arity _ _ _ _ _ _ Ef LK) as Hnar; subst n.
     exploit SA; eauto.
     intros (le1 & m1 & vals & Hexec1 & INCR & EVALS & RELS & Henv1 & Hple1 & Hframe1 & ?).
     assert (LEN': Datatypes.length xs = Datatypes.length b).
     { rewrite LEN, (Forall2_length RELS), <- (Forall2_length EVALS). reflexivity. }
     exploit forward_sim_funcall; eauto.
     intros (m2 & vres & CALL & INCR' & Hvres).
-    rewrite LEN' in CALL. unfold ty_fn_n in CALL.
+    rewrite LEN' in CALL |- *. unfold ty_fn_n in CALL.
     assert (Htyp: Forall (fun e => typeof e = tvalp) b).
     { eapply Forall_impl; eauto. intros ? [? [-> _]]; auto. }
     eexists; exists m2; exists vres.
@@ -891,7 +900,7 @@ Section Correctness.
 
   Definition lower_targs_tl (rho: venv) (es: list (S.typename * S.exp))
     : mon (statement * list expr) :=
-    lower_targs (lower_exp fenv uci uei) rho es.
+    lower_targs (lower_exp fenv max_arity uci uei) rho es.
 
   Definition sim_targs (sigma: S.env) (es: list (S.typename * S.exp)) (vs: list S.value): Prop :=
     forall rho le m sa exs g g',
@@ -988,7 +997,7 @@ Section Correctness.
 
   Definition lower_brs_tl (rho: venv) (brs: list S.branch)
     : mon (list (S.cname * list (S.var * ident) * (statement * expr))) :=
-    lower_brs (lower_exp fenv uci uei) rho brs.
+    lower_brs (lower_exp fenv max_arity uci uei) rho brs.
 
   Lemma bind_temps_struct: forall bs g binds g',
       mon_ok (bind_temps bs g) binds g' ->
@@ -1049,7 +1058,7 @@ Section Correctness.
                           (forall i, In i (map snd binds) -> Ple (gen_next g) i) /\
                           (forall i, In i (map snd binds) -> Plt i (gen_next gb)) /\
                           Ple (gen_next g) (gen_next gb) /\
-                          mon_ok (lower_exp fenv uci uei (binds ++ rho) (S.branch_body br) gb) (sb, eb) gb' /\
+                          mon_ok (lower_exp fenv max_arity uci uei (binds ++ rho) (S.branch_body br) gb) (sb, eb) gb' /\
                           Ple (gen_next gb') (gen_next g')).
   Proof.
     induction branches; unfold lower_brs_tl; simpl; intros.
@@ -1316,7 +1325,7 @@ Section Correctness.
       S.wf_env reg sigma ->
       env_rel rho sigma le m ->
       venv_below rho (gen_next g) ->
-      mon_ok (lower_exp fenv uci uei rho e g) (s, re) g' ->
+      mon_ok (lower_exp fenv max_arity uci uei rho e g) (s, re) g' ->
       exists le' m' vx,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\

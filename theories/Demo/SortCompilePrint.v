@@ -549,7 +549,7 @@ Proof.
     cbn in Hatc; exact (print_go_eval_wf _ _ Hatc Hgo) end.
 Qed.
 
-  Variable fenv: S.var -> option ident.
+  Variable fenv: S.var -> option (ident * nat).
   Definition cfuns: list (S.var * custom_impl) :=
     [("print_char", print_char_gen); ("print", print_gen)].
 
@@ -565,20 +565,20 @@ Qed.
   Hypothesis print_char_link:
     exists bpc, Genv.find_symbol ge _print_char = Some bpc /\
                 Genv.find_funct_ptr ge bpc = Some (Internal (print_char_fn' pcp)).
-  Hypothesis print_char_install: forall fid,
-    fenv "print_char" = Some fid ->
+  Hypothesis print_char_install: forall fid n,
+    fenv "print_char" = Some (fid, n) ->
     exists b, Genv.find_symbol ge fid = Some b /\
               Genv.find_funct_ptr ge b = Some (Internal (print_char_fn' pcp)).
-  Hypothesis print_install: forall fid,
-    fenv "print" = Some fid ->
+  Hypothesis print_install: forall fid n,
+    fenv "print" = Some (fid, n) ->
     exists b, Genv.find_symbol ge fid = Some b /\
               Genv.find_funct_ptr ge b = Some (Internal (print_fn' pp)).
 
   Lemma forward_sim_funcall_custom_all:
-    forall f fid fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v m vals,
       S.lookup_fun Phi' f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) cfuns = Some (f, fd) ->
-      fenv f = Some fid ->
+      fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval SP.reg (fun _ _ _ => True) Phi'
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
@@ -588,7 +588,7 @@ Qed.
         LowerClightCorrect.has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
           mem_incr m m' /\ cval_rel m' v vres.
   Proof.
-    intros f fid fd xs body tlab vs v m vals Hlk Hfind Hfenv Hlen Heval Hwfvs Hrel.
+    intros f fid n fd xs body tlab vs v m vals Hlk Hfind Hfenv Hlen Heval Hwfvs Hrel.
     cbn [find cfuns] in Hfind.
     destruct (String.eqb "print_char" f) eqn:Epc.
     - apply String.eqb_eq in Epc; subst f; clear Hfind.
@@ -607,7 +607,7 @@ Qed.
           inversion Hsc; subst; clear Hsc;
           match goal with Hl: S.lookup _ "c" = _ |- _ => cbn in Hl; inversion Hl; subst; clear Hl end end end.
       all: pose proof (char_val m _ _ _ Hvr) as Hxc.
-      all: destruct (print_char_install fid Hfenv) as [b [Hsym Hfun]].
+      all: destruct (print_char_install fid n Hfenv) as [b [Hsym Hfun]].
       all: destruct printf_link as [bpf [Hpf_sym Hpf_fun]].
       all: destruct stringlit_link as [bstr Hstr].
       all: exists m, xc;
@@ -628,7 +628,7 @@ Qed.
       destruct printf_link as [bpf [Hpf_sym Hpf_fun]].
       destruct stringlit_link as [bstr Hstr].
       destruct print_char_link as [bpc [Hpc_sym Hpc_fun]].
-      destruct (print_install fid Hfenv) as [b [Hsym Hfun]].
+      destruct (print_install fid n Hfenv) as [b [Hsym Hfun]].
       exists m, (Vptr lb Ptrofs.zero). split; [|split].
       + eapply LowerClightCorrect.has_call_cons.
         * exact Hsym.
@@ -684,15 +684,15 @@ Module CharPrint.
 
 
   Definition fenv := fun s =>
-    if s =? "not" then Some 20%positive
-    else if s =? "beq" then Some 21%positive
-    else if s =? "char_le" then Some 22%positive
-    else if s =? "insert" then Some 23%positive
-    else if s =? "sort" then Some 24%positive
-    else if s =? "print_char" then Some _print_char
-    else if s =? "print_go" then Some 25%positive
-    else if s =? "print" then Some 26%positive
-    else if s =? "main" then Some 27%positive
+    if s =? "not" then Some (20%positive, 1%nat)
+    else if s =? "beq" then Some (21%positive, 2%nat)
+    else if s =? "char_le" then Some (22%positive, 2%nat)
+    else if s =? "insert" then Some (23%positive, 2%nat)
+    else if s =? "sort" then Some (24%positive, 1%nat)
+    else if s =? "print_char" then Some (_print_char, 1%nat)
+    else if s =? "print_go" then Some (25%positive, 1%nat)
+    else if s =? "print" then Some (26%positive, 1%nat)
+    else if s =? "main" then Some (27%positive, 0%nat)
     else None.
 
   Definition custom_funs: list (S.var * custom_impl) :=
@@ -784,21 +784,21 @@ Module CharPrint.
                 Genv.find_funct_ptr ge bpc = Some (Internal (print_char_fn' pcp)).
   Proof. eexists; split; vm_compute; reflexivity. Qed.
 
-  Lemma print_char_install: forall fid,
-    fenv "print_char" = Some fid ->
+  Lemma print_char_install: forall fid n,
+    fenv "print_char" = Some (fid, n) ->
     exists b, Genv.find_symbol ge fid = Some b /\
               Genv.find_funct_ptr ge b = Some (Internal (print_char_fn' pcp)).
   Proof.
-    intros fid Hf. vm_compute in Hf. inversion Hf; subst.
+    intros fid n Hf. vm_compute in Hf. inversion Hf; subst.
     eexists; split; vm_compute; reflexivity.
   Qed.
 
-  Lemma print_install: forall fid,
-    fenv "print" = Some fid ->
+  Lemma print_install: forall fid n,
+    fenv "print" = Some (fid, n) ->
     exists b, Genv.find_symbol ge fid = Some b /\
               Genv.find_funct_ptr ge b = Some (Internal (print_fn' pp)).
   Proof.
-    intros fid Hf. vm_compute in Hf. inversion Hf; subst.
+    intros fid n Hf. vm_compute in Hf. inversion Hf; subst.
     eexists; split; vm_compute; reflexivity.
   Qed.
 
@@ -818,8 +818,26 @@ Module CharPrint.
     simpl in Hl; rewrite E1, E2, E3, E4, E5, E6, E7, E8, E9 in Hl; discriminate Hl.
   Qed.
 
-  Lemma fun_compiled': forall f fid xs body tlab,
-    fenv f = Some fid ->
+  Lemma fenv_arity: forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      S.lookup_fun Phi' f = Some (xs, body, tlab) ->
+      n = Datatypes.length xs.
+  Proof.
+    intros f fid n xs body tlab Hf Hl.
+    unfold fenv in Hf.
+    repeat match goal with
+           | H : (if (?x =? ?y)%string then _ else _) = Some _ |- _ =>
+               let E := fresh "E" in
+               destruct ((x =? y)%string) eqn:E;
+               [ apply String.eqb_eq in E; subst;
+                 vm_compute in H, Hl; inversion H; inversion Hl; reflexivity
+               | clear E ]
+           end.
+    discriminate Hf.
+  Qed.
+
+  Lemma fun_compiled': forall f fid n xs body tlab,
+    fenv f = Some (fid, n) ->
     find (fun '(id, _) => String.eqb id f) custom_funs = None ->
     S.lookup_fun Phi' f = Some (xs, body, tlab) ->
     exists bfid fn params rho s e g0 g1 g2,
@@ -831,10 +849,10 @@ Module CharPrint.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClight.prog_max_arity Phi') (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
-    intros f fid xs body tlab Hf Hfind Hl.
+    intros f fid n xs body tlab Hf Hfind Hl.
     eapply build_program_ex_fun_compiled with (ft := 100%positive) (main := 27%positive)
                                              (extra := extra_defs);
       eauto using LowerClightChar.cuci_fresh, LowerClightChar.cuei_fresh,
@@ -854,7 +872,7 @@ Module CharPrint.
       SortCompile.Char.uei_top_default
       inner_res_shape SortCompile.Char.alloc_ok inner_uci_correct
       SortCompile.constrs_small
-      custom_funs fun_compiled'
+      custom_funs fenv_arity fun_compiled'
       (forward_sim_funcall_custom_all ge Hptr64 SortCompile.Char.uei_top
          ltac:(reflexivity) SortCompile.Char.inv_top
          SortCompile.Char.inv_top_list SortCompile.Char.inv_top_char fenv pcp pp

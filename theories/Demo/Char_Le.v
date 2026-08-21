@@ -351,7 +351,7 @@ Qed.
 
 Section Discharge.
   Variable ge: genv.
-  Variable fenv: S.var -> option ident.
+  Variable fenv: S.var -> option (ident * nat).
   Variable char_le_gen: custom_impl.
   Definition cfuns: list (S.var * custom_impl) := [("char_le", char_le_gen)].
 
@@ -411,16 +411,16 @@ Section Discharge.
   Variable cl_a cl_b: ident.
   Hypothesis cl_ne: cl_a <> cl_b.
 
-  Hypothesis char_le_install: forall fid,
-    fenv "char_le" = Some fid ->
+  Hypothesis char_le_install: forall fid n,
+    fenv "char_le" = Some (fid, n) ->
     exists b, Genv.find_symbol ge fid = Some b /\
               Genv.find_funct_ptr ge b = Some (Internal (char_le_fn cl_a cl_b)).
 
   Lemma forward_sim_funcall_custom_char_le:
-    forall f fid fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v m vals,
       S.lookup_fun SP.program f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) cfuns = Some (f, fd) ->
-      fenv f = Some fid ->
+      fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval SP.reg (fun _ _ _ => True) SP.program
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
@@ -430,7 +430,7 @@ Section Discharge.
         LowerClightCorrect.has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
           mem_incr m m' /\ cval_rel m' v vres.
   Proof.
-    intros f fid fd xs body tlab vs v m vals Hlookup Hfind Hfenv Hlen Hsrc Hwfvs Hrel.
+    intros f fid n fd xs body tlab vs v m vals Hlookup Hfind Hfenv Hlen Hsrc Hwfvs Hrel.
     unfold cfuns in Hfind. cbn [find] in Hfind.
     destruct (String.eqb "char_le" f) eqn:Ef; [|discriminate Hfind].
     apply String.eqb_eq in Ef. subst f. clear Hfind.
@@ -497,7 +497,7 @@ Section Discharge.
     clear Hcall.
     match goal with H: S.eval _ _ _ _ _ (b2v (ble ax ay)) |- _ => rename H into Hbe end.
     pose proof (eval_det _ _ _ _ _ _ _ Hsrc Hbe) as Hv.
-    destruct (char_le_install fid Hfenv) as [b [Hsym Hfun]].
+    destruct (char_le_install fid n Hfenv) as [b [Hsym Hfun]].
     exists m, (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
     split; [|split].
     - cbn [Datatypes.length].
