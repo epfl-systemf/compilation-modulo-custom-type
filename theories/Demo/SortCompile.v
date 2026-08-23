@@ -145,6 +145,8 @@ Module Default.
     build_program fenv 100%positive
       (LowerClightDefault.uci SP.reg)
       uei_top
+      (LowerClightDefault.uti fenv)
+      (LowerClightDefault.uai Φ)
       []
       26%positive Φ.
 
@@ -204,16 +206,19 @@ Module Default.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClight.prog_max_arity SP.program) (LowerClightDefault.uci SP.reg) (LowerClightDefault.uei SP.reg) rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClightDefault.uci SP.reg) (LowerClightDefault.uei SP.reg) (LowerClightDefault.uti fenv) (LowerClightDefault.uai Φ) rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
     intros f fid n xs body tlab Hf Hfind Hl.
     eapply build_program_fun_compiled with (ft := 100%positive) (main := 26%positive);
-      eauto using LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
+      eauto using LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh,
+                  LowerClightDefault.uti_fresh, LowerClightDefault.uai_fresh.
     - vm_compute; reflexivity.
     - vm_compute; repeat constructor; simpl; intuition congruence.
     - apply LowerClightDefault.uci_typeof.
     - apply LowerClightDefault.uei_typeof.
+    - apply LowerClightDefault.uti_typeof.
+    - apply LowerClightDefault.uai_typeof.
   Qed.
 
   Lemma forward_sim_funcall_custom:
@@ -222,20 +227,48 @@ Module Default.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval SP.reg (fun _ _ _ => True) SP.program (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) SP.program (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value SP.reg) vs ->
-      Forall2 (LowerClightCorrect.val_rel SP.reg ge uei_top inv_top m) vs vals ->
+      Forall2 (LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ) inv_top m) vs vals ->
       exists m' vres,
         has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
-          mem_incr m m' /\ LowerClightCorrect.val_rel SP.reg ge uei_top inv_top m' v vres.
+          mem_incr m m' /\ LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ) inv_top m' v vres.
   Proof. intros. inv H0. Qed.
     
   Definition alloc_ok: typename -> cname -> list value -> Prop := fun _ _ _ => True.
 
+  Lemma funs_small: forall f xs body tlab,
+      lookup_fun SP.program f = Some (xs, body, tlab) ->
+      (Z.of_nat (Datatypes.length xs) + 1 <= Int.max_signed)%Z.
+  Proof.
+    intros f xs body tlab Hl.
+    pose proof (LowerClightDefault.lookup_fun_max_arity SP.program f xs body tlab Hl) as H.
+    assert (Hpm: (Z.of_nat (prog_max_arity SP.program) <= 2147483646)%Z)
+      by (vm_compute; discriminate).
+    assert (Int.max_signed = 2147483647%Z) by reflexivity. lia.
+  Qed.
+
+  Lemma fenv_symbol: forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      lookup_fun SP.program f = Some (xs, body, tlab) ->
+      exists bf, Genv.find_symbol ge fid = Some bf.
+  Proof.
+    intros f fid n xs body tlab Hf Hl.
+    unfold fenv in Hf.
+    repeat match goal with
+           | H : (if (?x =? ?y)%string then _ else _) = Some _ |- _ =>
+               let E := fresh "E" in
+               destruct ((x =? y)%string) eqn:E;
+               [ inversion H; subst; eexists; vm_compute; reflexivity | clear E ]
+           end.
+    discriminate Hf.
+  Qed.
+
   Definition forward_sim_sort_default :=
     LowerClightDefault.forward_sim_default SP.reg fenv SP.program ge Hptr64
-      uei_top inv_top malloc_link tags_lt constrs_small
-      custom_funs alloc_ok uei_top_boxed inv_top_boxed fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
+      uei_top inv_top malloc_link tags_lt constrs_small funs_small
+      custom_funs alloc_ok (fun _ _ => True) uei_top_boxed inv_top_boxed
+      fenv_arity fenv_symbol fun_compiled forward_sim_funcall_custom Phi_wf.
 End Default.
 
 Module Char.
@@ -323,6 +356,8 @@ Module Char.
     build_program fenv 100%positive
       (LowerClightChar.cuci SP.reg inner_uci)
       uei_top
+      (LowerClightDefault.uti fenv)
+      (LowerClightDefault.uai Φ)
       custom_funs
       26%positive Φ.
 
@@ -402,17 +437,20 @@ Module Char.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClight.prog_max_arity SP.program) (LowerClightChar.cuci SP.reg inner_uci) uei_top rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg inner_uci) uei_top (LowerClightDefault.uti fenv) (LowerClightDefault.uai Φ) rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
     intros f fid n xs body tlab Hf Hfind Hl.
     eapply build_program_fun_compiled with (ft := 100%positive) (main := 26%positive);
       eauto using LowerClightChar.cuci_fresh, LowerClightChar.cuei_fresh,
-                  LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
+                  LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh,
+                  LowerClightDefault.uti_fresh, LowerClightDefault.uai_fresh.
     - vm_compute; reflexivity.
     - vm_compute; repeat constructor; simpl; intuition congruence.
     - apply LowerClightChar.cuci_typeof, LowerClightDefault.uci_typeof.
     - apply LowerClightChar.cuei_typeof, LowerClightDefault.uei_typeof.
+    - apply LowerClightDefault.uti_typeof.
+    - apply LowerClightDefault.uai_typeof.
   Qed.
 
   Definition alloc_ok: typename -> cname -> list value -> Prop := fun _ _ _ => True.
@@ -434,7 +472,7 @@ Module Char.
         Forall2 (fun e x => typeof e = tvalp /\
                    forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
                                   mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (LowerClightCorrect.val_rel SP.reg ge uei_top inv_top m) vs xs ->
+        Forall2 (LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ) inv_top m) vs xs ->
         forall argtypes,
           S.has_constructor SP.reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
@@ -444,13 +482,13 @@ Module Char.
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
           eval_expr ge empty_env le' m' re x /\
-          LowerClightCorrect.val_rel SP.reg ge uei_top inv_top m' (S.VConstr t c vs) x /\
+          LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ) inv_top m' (S.VConstr t c vs) x /\
           Ple (gen_next g) (gen_next g') /\
           LowerClightCorrect.le_incr (gen_next g) le le' /\
           (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
     intros t c exs g s re g' HtB HtC Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf _.
-    destruct (LowerClightDefault.uci_correct SP.reg ge Hptr64 uei_top inv_top malloc_link
+    destruct (LowerClightDefault.uci_correct SP.reg fenv SP.program ge Hptr64 uei_top inv_top malloc_link
                 t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr)
       as (le' & m' & x & Hexec & Hincr & Hev & Hbx & Hple & Hfr & Hri).
     assert (Hinv2: forall m2, mem_incr m' m2 -> inv_top m2 (VConstr t c vs) x).
@@ -464,17 +502,38 @@ Module Char.
     split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
   Qed.
 
+  Lemma fenv_symbol: forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      lookup_fun SP.program f = Some (xs, body, tlab) ->
+      exists bf, Genv.find_symbol ge fid = Some bf.
+  Proof.
+    intros f fid n xs body tlab Hf Hl.
+    unfold fenv in Hf.
+    repeat match goal with
+           | H : (if (?x =? ?y)%string then _ else _) = Some _ |- _ =>
+               let E := fresh "E" in
+               destruct ((x =? y)%string) eqn:E;
+               [ inversion H; subst; eexists; vm_compute; reflexivity | clear E ]
+           end.
+    discriminate Hf.
+  Qed.
+
   Definition forward_sim_sort_char :=
     LowerClightChar.forward_sim_char SP.reg fenv Φ ge Hptr64
       Bool_reg Char_reg
       inner_uci inner_uei
       uei_top uei_top_bool uei_top_char inv_top inv_top_bool inv_top_char
-      uei_top_default inner_res_shape alloc_ok inner_uci_correct constrs_small
+      (LowerClightDefault.uti fenv) (LowerClightDefault.uai Φ)
+      uei_top_default inner_res_shape alloc_ok (fun _ _ => True) inner_uci_correct constrs_small
       custom_funs fenv_arity fun_compiled
       (Char_Le.forward_sim_funcall_custom_char_le ge fenv char_le_gen Hptr64
          Bool_reg Char_reg inner_uei uei_top uei_top_bool
-         inv_top inv_top_bool inv_top_char cl_a cl_b cl_ne char_le_install)
-      Phi_wf.
+         inv_top inv_top_bool inv_top_char
+         (LowerClightDefault.uai Φ)
+         cl_a cl_b cl_ne char_le_install)
+      Phi_wf Default.funs_small (LowerClightDefault.uai_res_shape Φ)
+      (LowerClightDefault.uti_correct' SP.reg fenv Φ ge Hptr64 uei_top inv_top
+         malloc_link Default.funs_small (fun _ _ => True) fenv_arity fenv_symbol).
 End Char.
 
 Module CharArray.
@@ -500,6 +559,8 @@ Module CharArray.
     build_program fenv 100%positive
       (LowerClightArray.ccuci SP.reg inner_uci)
       (LowerClightArray.ccuei SP.reg inner_uei)
+      (LowerClightDefault.uti fenv)
+      (LowerClightDefault.uai Φ)
       []
       26%positive Φ.
 
@@ -544,6 +605,8 @@ Module ArrayDefault.
     build_program fenv 100%positive
       (LowerClightArray.ccuci SP.reg inner_uci)
       (LowerClightArray.ccuei SP.reg inner_uei)
+      (LowerClightDefault.uti fenv)
+      (LowerClightDefault.uai Φ)
       []
       26%positive Φ.
 

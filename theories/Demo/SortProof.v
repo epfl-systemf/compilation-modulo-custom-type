@@ -147,8 +147,8 @@ Proof.
   - apply insert_sorted; exact IH.
 Qed.
 
-Local Notation ev := (eval reg talloc program).
-Local Notation eva := (eval_args reg talloc program).
+Local Notation ev := (eval reg talloc (fun _ _ => True) program).
+Local Notation eva := (eval_args reg talloc (fun _ _ => True) program).
 
 Lemma eval_call': forall σ f xs body tlab args vs v,
   lookup_fun program f = Some (xs, body, tlab) ->
@@ -303,7 +303,7 @@ Proof.
     + reflexivity.
     + constructor; [apply vht_char | constructor; [apply vht_list | constructor]].
     + eapply eval_elim_hit; [apply eval_var; reflexivity | reflexivity | reflexivity | ].
-      match goal with |- eval _ _ _ ?env _ _ =>
+      match goal with |- eval _ _ _ _ ?env _ _ =>
         pose proof (eval_char_le env (Var "x") (Var "h") ax ax0
                       ltac:(apply eval_var; reflexivity)
                       ltac:(apply eval_var; reflexivity)) as Hcle

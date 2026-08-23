@@ -53,6 +53,7 @@ Definition Phi': S.fundefs :=
 
 Section PrintRel.
   Variable ge: genv.
+  Variable fenv: S.var -> option (ident * nat).
   Hypothesis Hptr64: Archi.ptr64 = true.
 
   Variable uei_top: S.typename -> elim_impl.
@@ -66,7 +67,7 @@ Section PrintRel.
       inv_top m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
-  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg ge uei_top inv_top).
+  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Phi') inv_top).
 
   Lemma char_val: forall m c vs x,
     cval_rel m (S.VConstr "Char" c vs) x ->
@@ -74,7 +75,7 @@ Section PrintRel.
   Proof.
     intros m c vs x H.
     exact (proj1 (inv_top_char m c vs x)
-             (LowerClightCorrect.val_rel_open SP.reg ge uei_top inv_top m _ x H)).
+             (LowerClightCorrect.val_rel_open SP.reg fenv ge uei_top (LowerClightDefault.uai Phi') inv_top m _ _ _ x H)).
   Qed.
 
 (* print_char as a custom function: its C body is print_char_fn (the verified
@@ -174,16 +175,16 @@ Inductive wcl: S.value -> Prop :=
    call's arg_type_check against print_char's "Char" parameter). *)
 Lemma call_print_char_forces: forall x vh v σ,
   S.lookup σ x = Some vh ->
-  S.eval SP.reg (fun _ _ _ => True) Phi' σ (S.Call "print_char" [S.Var x]) v ->
+  S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) Phi' σ (S.Call "print_char" [S.Var x]) v ->
   S.value_has_type vh "Char".
 Proof.
   intros x vh v σ Hlk H. inversion H; subst.
   match goal with H2: S.lookup_fun _ _ = _ |- _ => vm_compute in H2; inversion H2; subst; clear H2 end.
-  match goal with H4: S.eval_args _ _ _ _ _ _ |- _ => inversion H4; subst; clear H4 end.
-  match goal with He: S.eval _ _ _ _ (S.Var x) _ |- _ =>
+  match goal with H4: S.eval_args _ _ _ _ _ _ _ |- _ => inversion H4; subst; clear H4 end.
+  match goal with He: S.eval _ _ _ _ _ (S.Var x) _ |- _ =>
     inversion He; subst; clear He;
     match goal with Hl: S.lookup _ _ = _ |- _ => rewrite Hlk in Hl; inversion Hl; subst; clear Hl end end.
-  match goal with Htl: S.eval_args _ _ _ _ [] _ |- _ => inversion Htl; subst; clear Htl end.
+  match goal with Htl: S.eval_args _ _ _ _ _ [] _ |- _ => inversion Htl; subst; clear Htl end.
   match goal with H6: Forall2 S.arg_type_check _ _ |- _ => cbn in H6; inversion H6; subst; clear H6 end.
   assumption.
 Qed.
@@ -191,7 +192,7 @@ Qed.
 Lemma print_go_eval_wf_aux: forall n vy v,
   (vsize vy <= n)%nat ->
   S.value_has_type vy "List" ->
-  S.eval SP.reg (fun _ _ _ => True) Phi' (S.ECons "y" vy S.ENil) print_go_body v ->
+  S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) Phi' (S.ECons "y" vy S.ENil) print_go_body v ->
   wcl vy.
 Proof.
   induction n as [|n IHn]; intros vy v Hsz Hvt Heval.
@@ -203,7 +204,7 @@ Proof.
     (* Cons: invert the loop body to recover head-is-Char and the recursion *)
     unfold print_go_body in Heval.
     inversion Heval; subst;
-      match goal with Hs: S.eval _ _ _ _ (S.Var "y") _ |- _ =>
+      match goal with Hs: S.eval _ _ _ _ _ (S.Var "y") _ |- _ =>
         inversion Hs; subst; clear Hs;
         match goal with Hl: S.lookup _ _ = _ |- _ => cbn in Hl; inversion Hl; subst; clear Hl end end.
     2:{ match goal with Hfb: S.find_branch _ _ = None |- _ => cbn in Hfb; discriminate end. }
@@ -212,27 +213,27 @@ Proof.
       cbn [S.branch_binders S.MkBranch fst snd] in Hlen;
       destruct vs as [|hv [|tv [|? ?]]]; cbn in Hlen; try discriminate end.
     cbn [S.extend_env_list S.branch_binders S.branch_body S.MkBranch fst snd] in *.
-    match goal with Hbody: S.eval _ _ _ _ (S.Let "u" _ _) _ |- _ => inversion Hbody; subst; clear Hbody end.
-    match goal with Hpc: S.eval _ _ _ _ (S.Call "print_char" _) _ |- _ =>
+    match goal with Hbody: S.eval _ _ _ _ _ (S.Let "u" _ _) _ |- _ => inversion Hbody; subst; clear Hbody end.
+    match goal with Hpc: S.eval _ _ _ _ _ (S.Call "print_char" _) _ |- _ =>
       apply (call_print_char_forces "h" hv) in Hpc; [|reflexivity]; rename Hpc into Hhchar end.
-    match goal with Hpg: S.eval _ _ _ _ (S.Call "print_go" _) _ |- _ =>
+    match goal with Hpg: S.eval _ _ _ _ _ (S.Call "print_go" _) _ |- _ =>
       inversion Hpg; subst; clear Hpg end.
     match goal with H2: S.lookup_fun _ "print_go" = _ |- _ => vm_compute in H2; inversion H2; subst; clear H2 end.
-    match goal with H4: S.eval_args _ _ _ _ [S.Var "t"] _ |- _ => inversion H4; subst; clear H4 end.
-    match goal with He: S.eval _ _ _ _ (S.Var "t") _ |- _ =>
+    match goal with H4: S.eval_args _ _ _ _ _ [S.Var "t"] _ |- _ => inversion H4; subst; clear H4 end.
+    match goal with He: S.eval _ _ _ _ _ (S.Var "t") _ |- _ =>
       inversion He; subst; clear He;
       match goal with Hl: S.lookup _ _ = _ |- _ => cbn in Hl; inversion Hl; subst; clear Hl end end.
-    match goal with Htl: S.eval_args _ _ _ _ [] _ |- _ => inversion Htl; subst; clear Htl end.
+    match goal with Htl: S.eval_args _ _ _ _ _ [] _ |- _ => inversion Htl; subst; clear Htl end.
     match goal with Htc: Forall2 S.arg_type_check _ _ |- _ => cbn in Htc; inversion Htc; subst; clear Htc end.
     apply wcl_cons; [exact Hhchar|].
     match goal with Hatc: S.arg_type_check ?tval (Some "List"),
-                   Hgo: S.eval _ _ _ _ (S.Elim _ _ _ _) ?vv |- _ =>
+                   Hgo: S.eval _ _ _ _ _ (S.Elim _ _ _ _) ?vv |- _ =>
       cbn in Hatc; apply (IHn tval vv); [cbn in Hsz; lia | exact Hatc | exact Hgo] end.
 Qed.
 
 Lemma print_go_eval_wf: forall vy v,
   S.value_has_type vy "List" ->
-  S.eval SP.reg (fun _ _ _ => True) Phi' (S.ECons "y" vy S.ENil) print_go_body v ->
+  S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) Phi' (S.ECons "y" vy S.ENil) print_go_body v ->
   wcl vy.
 Proof. intros vy v Hvt He. exact (print_go_eval_wf_aux (vsize vy) vy v (le_n _) Hvt He). Qed.
 
@@ -258,7 +259,7 @@ Lemma cval_rel_boxed: forall m c vs x,
   LowerClightDefault.boxed_inv SP.reg m (S.VConstr "List" c vs) x.
 Proof.
   intros m c vs x H. apply inv_top_list.
-  exact (LowerClightCorrect.val_rel_open SP.reg ge uei_top inv_top m _ x H).
+  exact (LowerClightCorrect.val_rel_open SP.reg fenv ge uei_top (LowerClightDefault.uai Phi') inv_top m _ _ _ x H).
 Qed.
 
 Lemma cval_rel_tag: forall m c vs lb,
@@ -285,7 +286,7 @@ Proof.
   assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
   assert (HIs: Int.max_signed = 2147483647%Z) by reflexivity.
   pose proof (cval_rel_boxed m "Cons" [hv; tv] x H) as BINV.
-  destruct (LowerClightDefault.grel_concrete_rel SP.reg ge Hptr64 uei_top inv_top
+  destruct (LowerClightDefault.grel_concrete_rel SP.reg fenv SP.program ge Hptr64 uei_top inv_top
               m "List" "Cons" [hv; tv] x uei_top_list ltac:(simpl; lia) BINV H)
     as (lb & xs0 & Hx & Htag & Hmf & Hvs).
   inversion Hvs as [|v0 w0 vr0 wr0 Hg0 Hvs1]; subst.
@@ -527,29 +528,28 @@ Qed.
 
 (* evaluating print's body forces its argument to a well-formed char list *)
 Lemma print_eval_wf: forall vx v,
-  S.eval SP.reg (fun _ _ _ => True) Phi'
+  S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) Phi'
     (S.ECons "x" vx S.ENil) (S.Let "u" (S.Call "print_go" [S.Var "x"]) (S.Var "x")) v ->
   v = vx /\ wcl vx.
 Proof.
   intros vx v H. inversion H; subst.
-  match goal with Hb: S.eval _ _ _ _ (S.Var "x") _ |- _ =>
+  match goal with Hb: S.eval _ _ _ _ _ (S.Var "x") _ |- _ =>
     inversion Hb; subst; clear Hb;
     match goal with Hl: S.lookup _ _ = _ |- _ => cbn in Hl; inversion Hl; subst; clear Hl end end.
   split; [reflexivity|].
-  match goal with Hc: S.eval _ _ _ _ (S.Call "print_go" _) _ |- _ => inversion Hc; subst; clear Hc end.
+  match goal with Hc: S.eval _ _ _ _ _ (S.Call "print_go" _) _ |- _ => inversion Hc; subst; clear Hc end.
   match goal with H2: S.lookup_fun _ "print_go" = _ |- _ => vm_compute in H2; inversion H2; subst; clear H2 end.
-  match goal with H4: S.eval_args _ _ _ _ [S.Var "x"] _ |- _ => inversion H4; subst; clear H4 end.
-  match goal with He: S.eval _ _ _ _ (S.Var "x") _ |- _ =>
+  match goal with H4: S.eval_args _ _ _ _ _ [S.Var "x"] _ |- _ => inversion H4; subst; clear H4 end.
+  match goal with He: S.eval _ _ _ _ _ (S.Var "x") _ |- _ =>
     inversion He; subst; clear He;
     match goal with Hl: S.lookup _ _ = _ |- _ => cbn in Hl; inversion Hl; subst; clear Hl end end.
-  match goal with Htl: S.eval_args _ _ _ _ [] _ |- _ => inversion Htl; subst; clear Htl end.
+  match goal with Htl: S.eval_args _ _ _ _ _ [] _ |- _ => inversion Htl; subst; clear Htl end.
   match goal with Htc: Forall2 S.arg_type_check _ _ |- _ => cbn in Htc; inversion Htc; subst; clear Htc end.
   match goal with Hatc: S.arg_type_check _ (Some "List"),
-                 Hgo: S.eval _ _ _ _ (S.Elim _ _ _ _) _ |- _ =>
+                 Hgo: S.eval _ _ _ _ _ (S.Elim _ _ _ _) _ |- _ =>
     cbn in Hatc; exact (print_go_eval_wf _ _ Hatc Hgo) end.
 Qed.
 
-  Variable fenv: S.var -> option (ident * nat).
   Definition cfuns: list (S.var * custom_impl) :=
     [("print_char", print_char_gen); ("print", print_gen)].
 
@@ -580,7 +580,7 @@ Qed.
       find (fun '(id, _) => String.eqb id f) cfuns = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval SP.reg (fun _ _ _ => True) Phi'
+      S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) Phi'
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value SP.reg) vs ->
       Forall2 (cval_rel m) vs vals ->
@@ -598,12 +598,12 @@ Qed.
       inversion Hrel as [|x0 xc l0 l0' Hvr Hrest Heq1 Heq2]; subst.
       inversion Hrest; subst.
       inversion Heval; subst.
-      match goal with Hb: S.eval _ _ _ _ (S.Var "c") _ |- _ =>
+      match goal with Hb: S.eval _ _ _ _ _ (S.Var "c") _ |- _ =>
         inversion Hb; subst; clear Hb;
         match goal with Hl: S.lookup _ "c" = _ |- _ => cbn in Hl; inversion Hl; subst; clear Hl end end.
-      match goal with HE: S.eval _ _ _ _ (S.Elim "Char" (S.Var "c") _ _) _ |- _ =>
+      match goal with HE: S.eval _ _ _ _ _ (S.Elim "Char" (S.Var "c") _ _) _ |- _ =>
         inversion HE; subst;
-        match goal with Hsc: S.eval _ _ _ _ (S.Var "c") (S.VConstr "Char" _ _) |- _ =>
+        match goal with Hsc: S.eval _ _ _ _ _ (S.Var "c") (S.VConstr "Char" _ _) |- _ =>
           inversion Hsc; subst; clear Hsc;
           match goal with Hl: S.lookup _ "c" = _ |- _ => cbn in Hl; inversion Hl; subst; clear Hl end end end.
       all: pose proof (char_val m _ _ _ Hvr) as Hxc.
@@ -701,6 +701,7 @@ Module CharPrint.
   Definition prog: res Clight.program :=
     build_program_ex fenv 100%positive
       (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top
+      (LowerClightDefault.uti fenv) (LowerClightDefault.uai Phi')
       custom_funs extra_defs 27%positive Phi'.
 
   Example prog_ok: match prog with OK _ => true | Error _ => false end = true.
@@ -738,7 +739,7 @@ Module CharPrint.
         Forall2 (fun e x => typeof e = tvalp /\
                    forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
                                   mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (LowerClightCorrect.val_rel SP.reg ge SortCompile.Char.uei_top SortCompile.Char.inv_top m) vs xs ->
+        Forall2 (LowerClightCorrect.val_rel SP.reg fenv ge SortCompile.Char.uei_top (LowerClightDefault.uai Phi') SortCompile.Char.inv_top m) vs xs ->
         forall argtypes,
           S.has_constructor SP.reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
@@ -748,13 +749,13 @@ Module CharPrint.
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
           eval_expr ge empty_env le' m' re x /\
-          LowerClightCorrect.val_rel SP.reg ge SortCompile.Char.uei_top SortCompile.Char.inv_top m' (S.VConstr t c vs) x /\
+          LowerClightCorrect.val_rel SP.reg fenv ge SortCompile.Char.uei_top (LowerClightDefault.uai Phi') SortCompile.Char.inv_top m' (S.VConstr t c vs) x /\
           Ple (gen_next g) (gen_next g') /\
           LowerClightCorrect.le_incr (gen_next g) le le' /\
           (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
     intros t c exs g s re g' HtB HtC Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf _.
-    destruct (LowerClightDefault.uci_correct SP.reg ge Hptr64 SortCompile.Char.uei_top SortCompile.Char.inv_top malloc_link
+    destruct (LowerClightDefault.uci_correct SP.reg fenv Phi' ge Hptr64 SortCompile.Char.uei_top SortCompile.Char.inv_top malloc_link
                 t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr)
       as (le' & m' & x & Hexec & Hincr & Hev & Hbx & Hple & Hfr & Hri).
     assert (Hinv2: forall m2, mem_incr m' m2 -> SortCompile.Char.inv_top m2 (VConstr t c vs) x).
@@ -836,6 +837,33 @@ Module CharPrint.
     discriminate Hf.
   Qed.
 
+  Lemma funs_small: forall f xs body tlab,
+      S.lookup_fun Phi' f = Some (xs, body, tlab) ->
+      (Z.of_nat (Datatypes.length xs) + 1 <= Int.max_signed)%Z.
+  Proof.
+    intros f xs body tlab Hl.
+    pose proof (LowerClightDefault.lookup_fun_max_arity Phi' f xs body tlab Hl) as H.
+    assert (Hpm: (Z.of_nat (prog_max_arity Phi') <= 2147483646)%Z)
+      by (vm_compute; discriminate).
+    assert (Int.max_signed = 2147483647%Z) by reflexivity. lia.
+  Qed.
+
+  Lemma fenv_symbol: forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      S.lookup_fun Phi' f = Some (xs, body, tlab) ->
+      exists bf, Genv.find_symbol ge fid = Some bf.
+  Proof.
+    intros f fid n xs body tlab Hf Hl.
+    unfold fenv in Hf.
+    repeat match goal with
+           | H : (if (?x =? ?y)%string then _ else _) = Some _ |- _ =>
+               let E := fresh "E" in
+               destruct ((x =? y)%string) eqn:E;
+               [ inversion H; subst; eexists; vm_compute; reflexivity | clear E ]
+           end.
+    discriminate Hf.
+  Qed.
+
   Lemma fun_compiled': forall f fid n xs body tlab,
     fenv f = Some (fid, n) ->
     find (fun '(id, _) => String.eqb id f) custom_funs = None ->
@@ -849,18 +877,21 @@ Module CharPrint.
       list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
       fn_body fn = Ssequence s (Sreturn (Some e)) /\
       mon_ok (bind_params xs g0) (params, rho) g1 /\
-      mon_ok (lower_exp fenv (LowerClight.prog_max_arity Phi') (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top rho body g1) (s, e) g2 /\
+      mon_ok (lower_exp fenv (LowerClightChar.cuci SP.reg SortCompile.Char.inner_uci) SortCompile.Char.uei_top (LowerClightDefault.uti fenv) (LowerClightDefault.uai Phi') rho body g1) (s, e) g2 /\
       typeof e = tvalp.
   Proof.
     intros f fid n xs body tlab Hf Hfind Hl.
     eapply build_program_ex_fun_compiled with (ft := 100%positive) (main := 27%positive)
                                              (extra := extra_defs);
       eauto using LowerClightChar.cuci_fresh, LowerClightChar.cuei_fresh,
-                  LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh.
+                  LowerClightDefault.uci_fresh, LowerClightDefault.uei_fresh,
+                  LowerClightDefault.uti_fresh, LowerClightDefault.uai_fresh.
     - vm_compute; reflexivity.
     - vm_compute; repeat constructor; simpl; intuition congruence.
     - apply LowerClightChar.cuci_typeof, LowerClightDefault.uci_typeof.
     - apply LowerClightChar.cuei_typeof, LowerClightDefault.uei_typeof.
+    - apply LowerClightDefault.uti_typeof.
+    - apply LowerClightDefault.uai_typeof.
   Qed.
 
   Definition forward_sim_sort_char_print :=
@@ -869,14 +900,18 @@ Module CharPrint.
       SortCompile.Char.inner_uci SortCompile.Char.inner_uei
       SortCompile.Char.uei_top SortCompile.Char.uei_top_bool SortCompile.Char.uei_top_char
       SortCompile.Char.inv_top SortCompile.Char.inv_top_bool SortCompile.Char.inv_top_char
+      (LowerClightDefault.uti fenv) (LowerClightDefault.uai Phi')
       SortCompile.Char.uei_top_default
-      inner_res_shape SortCompile.Char.alloc_ok inner_uci_correct
+      inner_res_shape SortCompile.Char.alloc_ok (fun _ _ => True) inner_uci_correct
       SortCompile.constrs_small
       custom_funs fenv_arity fun_compiled'
-      (forward_sim_funcall_custom_all ge Hptr64 SortCompile.Char.uei_top
+      (forward_sim_funcall_custom_all ge fenv Hptr64 SortCompile.Char.uei_top
          ltac:(reflexivity) SortCompile.Char.inv_top
-         SortCompile.Char.inv_top_list SortCompile.Char.inv_top_char fenv pcp pp
+         SortCompile.Char.inv_top_list SortCompile.Char.inv_top_char pcp pp
          printf_link stringlit_link print_char_link print_char_install print_install)
-      Phi_wf'.
+      Phi_wf' funs_small (LowerClightDefault.uai_res_shape Phi')
+      (LowerClightDefault.uti_correct' SP.reg fenv Phi' ge Hptr64
+         SortCompile.Char.uei_top SortCompile.Char.inv_top
+         malloc_link funs_small (fun _ _ => True) fenv_arity fenv_symbol).
 
 End CharPrint.

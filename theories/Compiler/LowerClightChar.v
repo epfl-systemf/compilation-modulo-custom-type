@@ -234,7 +234,10 @@ Section CharCorrect.
       inv_top m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (charval (S.VConstr "Char" c vs))).
 
-  Notation grel := (LowerClightCorrect.val_rel reg ge uei_top inv_top).
+  Variable uti: thunk_impl.
+  Variable uai: apply_impl.
+
+  Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai inv_top).
 
   Lemma casted_long: forall n, val_casted (Vlong n) tvalp.
   Proof.
@@ -724,7 +727,7 @@ Section CharCorrect.
   Proof.
     intros m c x Hrel.
     exact (proj1 (inv_top_bool m c [] x)
-             (LowerClightCorrect.val_rel_open reg ge uei_top inv_top m _ x Hrel)).
+             (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai inv_top m _ _ _ x Hrel)).
   Qed.
 
   Lemma fields_boolrepr: forall m vs xs,
@@ -850,6 +853,7 @@ Section CharCorrect.
       exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
 
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
+  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
 
   Hypothesis inner_uci_correct:
     forall t c exs g s re g',
@@ -962,7 +966,7 @@ Section CharCorrect.
           list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
           fn_body fn = Ssequence s (Sreturn (Some e)) /\
           mon_ok (bind_params xs g0) (params, rho) g1 /\
-          mon_ok (lower_exp fenv (LowerClight.prog_max_arity Phi) (cuci reg inner_uci) uei_top rho body g1) (s, e) g2 /\
+          mon_ok (lower_exp fenv (cuci reg inner_uci) uei_top uti uai rho body g1) (s, e) g2 /\
           typeof e = tvalp.
 
   Hypothesis forward_sim_funcall_custom:
@@ -971,7 +975,7 @@ Section CharCorrect.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel m) vs vals ->
       exists m' vres,
@@ -982,9 +986,42 @@ Section CharCorrect.
     forall f xs body tlab,
       S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
+  Hypothesis funs_small:
+    forall f xs body tlab,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      (Z.of_nat (Datatypes.length xs) + 1 <= Int.max_signed)%Z.
+
+  Hypothesis uai_res_shape:
+    forall k_e exs g sp pe g',
+      mon_ok (uai k_e exs g) (sp, pe) g' ->
+      exists ri, pe = Etempvar ri tvalp /\ Plt ri (gen_next g').
+
+  Hypothesis uti_correct:
+    forall f exs g s te g',
+      mon_ok (uti f exs g) (s, te) g' ->
+      (Z.of_nat (Datatypes.length exs) + 1 <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2 m2, le_incr (gen_next g) le le2 ->
+                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (grel m) vs xs ->
+        forall params body tlab,
+          S.lookup_fun Phi f = Some (params, body, tlab) ->
+          (Datatypes.length vs <= Datatypes.length params)%nat ->
+          Forall (S.wf_value reg) vs ->
+          alloc_ok_thunk f vs ->
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+            mem_incr m m' /\
+            eval_expr ge empty_env le' m' te x /\
+            grel m' (S.VThunk f vs) x /\
+            Ple (gen_next g) (gen_next g') /\
+            le_incr (gen_next g) le le' /\
+            (exists ri, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+
   Definition forward_sim_char :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok (cuci reg inner_uci) uei_top inv_top
-      custom_funs constrs_small uci_correct cuei_res_shape
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk (cuci reg inner_uci) uei_top uti uai inv_top
+      custom_funs constrs_small uci_correct funs_small uti_correct cuei_res_shape uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
 End CharCorrect.

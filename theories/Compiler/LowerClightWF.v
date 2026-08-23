@@ -11,34 +11,31 @@ Module S := Calculus.
 Definition build_program_ex
   (fenv: var -> option (ident * nat)) (ft: positive)
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (uti: thunk_impl) (uai: apply_impl)
   (cf: list (var * custom_impl))
   (extra: list (ident * globdef Clight.fundef type))
   (main: ident) (Phi: fundefs): res Clight.program :=
-  do defs <- lower_fundefs fenv
-              (prog_max_arity Phi)
-              ft uci uei cf Phi;
+  do defs <- lower_fundefs fenv ft uci uei uti uai cf Phi;
   let alldefs := malloc_def :: extra ++ defs in
   Ctypes.make_program [] alldefs (map fst alldefs) main.
 
 Lemma build_program_ex_is_build_program:
-  forall fenv ft uci uei cf main Phi,
-    build_program_ex fenv ft uci uei cf [] main Phi
-    = build_program fenv ft uci uei cf main Phi.
+  forall fenv ft uci uei uti uai cf main Phi,
+    build_program_ex fenv ft uci uei uti uai cf [] main Phi
+    = build_program fenv ft uci uei uti uai cf main Phi.
 Proof. reflexivity. Qed.
 
 Lemma build_program_ex_defs:
-  forall fenv ft uci uei cf extra main Phi p,
-    build_program_ex fenv ft uci uei cf extra main Phi = OK p ->
+  forall fenv ft uci uei uti uai cf extra main Phi p,
+    build_program_ex fenv ft uci uei uti uai cf extra main Phi = OK p ->
     exists defs,
-      lower_fundefs fenv
-        (prog_max_arity Phi)
-        ft uci uei cf Phi = OK defs /\
+      lower_fundefs fenv ft uci uei uti uai cf Phi = OK defs /\
         prog_defs p = malloc_def :: extra ++ defs /\
         prog_main p = main.
 Proof.
-  intros fenv ft uci uei cf extra main Phi p H.
+  intros fenv ft uci uei uti uai cf extra main Phi p H.
   unfold build_program_ex in H.
-  destruct (lower_fundefs fenv _ ft uci uei cf Phi) as [defs|e] eqn:E; simpl in H; [|discriminate].
+  destruct (lower_fundefs fenv ft uci uei uti uai cf Phi) as [defs|e] eqn:E; simpl in H; [|discriminate].
   exists defs. split; [reflexivity|].
   unfold Ctypes.make_program in H.
   change (build_composite_env (@nil composite_definition))
@@ -47,18 +44,16 @@ Proof.
 Qed.
 
 Lemma build_program_defs:
-  forall fenv ft uci uei cf main Phi p,
-    build_program fenv ft uci uei cf main Phi = OK p ->
+  forall fenv ft uci uei uti uai cf main Phi p,
+    build_program fenv ft uci uei uti uai cf main Phi = OK p ->
     exists defs,
-      lower_fundefs fenv
-        (prog_max_arity Phi)
-        ft uci uei cf Phi = OK defs /\
+      lower_fundefs fenv ft uci uei uti uai cf Phi = OK defs /\
         prog_defs p = malloc_def :: defs /\
         prog_main p = main.
 Proof.
-  intros fenv ft uci uei cf main Phi p H.
+  intros fenv ft uci uei uti uai cf main Phi p H.
   unfold build_program in H.
-  destruct (lower_fundefs fenv _ ft uci uei cf Phi) as [defs|e] eqn:E; simpl in H; [|discriminate].
+  destruct (lower_fundefs fenv ft uci uei uti uai cf Phi) as [defs|e] eqn:E; simpl in H; [|discriminate].
   exists defs. split; [reflexivity|].
   unfold Ctypes.make_program in H.
   change (build_composite_env (@nil composite_definition))
@@ -85,15 +80,15 @@ Proof.
 Qed.
 
 Lemma build_program_malloc_link:
-  forall fenv ft uci uei cf main Phi p,
-    build_program fenv ft uci uei cf main Phi = OK p ->
+  forall fenv ft uci uei uti uai cf main Phi p,
+    build_program fenv ft uci uei uti uai cf main Phi = OK p ->
     list_norepet (map fst (prog_defs p)) ->
     exists b, Genv.find_symbol (Clight.globalenv p) _malloc = Some b /\
            Genv.find_funct (Clight.globalenv p) (Vptr b Ptrofs.zero) =
              Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
 Proof.
-  intros fenv ft uci uei cf main Phi p Hbp Hnr.
-  destruct (build_program_defs _ _ _ _ _ _ _ _ Hbp) as [defs [_ [Hdefs _]]].
+  intros fenv ft uci uei uti uai cf main Phi p Hbp Hnr.
+  destruct (build_program_defs _ _ _ _ _ _ _ _ _ _ Hbp) as [defs [_ [Hdefs _]]].
   apply (find_funct_of_In p _malloc
            (Ctypes.External EF_malloc [tulong] tvoidptr cc_default) Hnr).
   rewrite Hdefs. left. unfold malloc_def. reflexivity.
@@ -210,12 +205,14 @@ Proof.
 Qed.
 
 Lemma lower_exp_fresh:
-  forall fenv max_arity uci uei,
+  forall fenv uci uei uti uai,
     (forall t c exs, trail_fresh (uci t c exs)) ->
     (forall t se lbrs def, trail_fresh (uei t se lbrs def)) ->
-    forall e rho, trail_fresh (lower_exp fenv max_arity uci uei rho e).
+    (forall f exs, trail_fresh (uti f exs)) ->
+    (forall k exs, trail_fresh (uai k exs)) ->
+    forall e rho, trail_fresh (lower_exp fenv uci uei uti uai rho e).
 Proof.
-  intros fenv max_arity uci uei Huci Huei e.
+  intros fenv uci uei uti uai Huci Huei Huti Huai e.
   induction e using exp_ind_strong; intros rho; simpl.
   - destruct (lookup_venv rho x); [apply trail_fresh_ret|apply trail_fresh_fail].
   - apply trail_fresh_bind; [apply IHe1|]. intros [s1 ex1].
@@ -234,20 +231,15 @@ Proof.
     apply trail_fresh_bind.
     + apply trail_fresh_lower_brs. intros br rho' Hbr. rewrite Forall_forall in H. apply H; exact Hbr.
     + intros lbrs. apply trail_fresh_bind; [apply Huei|]. intros [sbody res_e]. apply trail_fresh_ret.
-  - destruct (fenv f) as [[fid n]|]; [|apply trail_fresh_fail].
+  - apply trail_fresh_bind.
+    + apply trail_fresh_lower_args. intros x Hx. rewrite Forall_forall in H. apply H; exact Hx.
+    + intros [sa exs]. apply trail_fresh_bind; [apply Huti|].
+      intros [st te]. apply trail_fresh_ret.
+  - apply trail_fresh_bind; [apply IHe|]. intros [sf k].
     apply trail_fresh_bind.
     + apply trail_fresh_lower_args. intros x Hx. rewrite Forall_forall in H. apply H; exact Hx.
-    + intros [sa exs]. apply trail_fresh_bind; [apply trail_fresh_gensym|].
-      intros r. apply trail_fresh_ret.
-  - apply trail_fresh_bind; [apply IHe|]. intros [ss scrut_e].
-    apply trail_fresh_bind.
-    + apply trail_fresh_lower_args. intros x Hx. rewrite Forall_forall in H. apply H; exact Hx.
-    + intros [sa exs].
-      apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros kargs.
-      apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros f.
-      apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros cnt.
-      apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros r.
-      apply trail_fresh_ret.
+    + intros [sa exs]. apply trail_fresh_bind; [apply Huai|].
+      intros [sp pe]. apply trail_fresh_ret.
 Qed.
 
 
@@ -290,15 +282,15 @@ Proof.
   inversion H; subst. exists i; reflexivity.
 Qed.
 
-Lemma lower_fundef_spec: forall fenv max_arity ft uci uei f xs body tlab fn,
-    lower_fundef ft (lower_exp fenv max_arity uci uei) (f, xs, body, tlab) = OK fn ->
+Lemma lower_fundef_spec: forall fenv ft uci uei uti uai f xs body tlab fn,
+    lower_fundef ft (lower_exp fenv uci uei uti uai) (f, xs, body, tlab) = OK fn ->
     exists params rho s e g1 g2,
       mon_ok (bind_params xs (mkgenerator ft [])) (params, rho) g1 /\
-        mon_ok (lower_exp fenv max_arity uci uei rho body g1) (s, e) g2 /\
+        mon_ok (lower_exp fenv uci uei uti uai rho body g1) (s, e) g2 /\
         fn = mkfunction tvalp cc_default params nil (rev (gen_trail g2))
                (Ssequence s (Sreturn (Some e))).
 Proof.
-  intros fenv max_arity ft uci uei f xs body tlab fn H.
+  intros fenv ft uci uei uti uai f xs body tlab fn H.
   unfold lower_fundef in H.
   destruct (run ft _) as [[[[params s0] e0] final]|err] eqn:Erun; [|discriminate H].
   apply run_ok in Erun.
@@ -314,15 +306,15 @@ Qed.
 
 Opaque lower_fundef.
 
-Lemma lower_fundefs_spec: forall fenv ma ft uci uei cf Phi defs f fid n xs body tlab,
-    lower_fundefs fenv ma ft uci uei cf Phi = OK defs ->
+Lemma lower_fundefs_spec: forall fenv ft uci uei uti uai cf Phi defs f fid n xs body tlab,
+    lower_fundefs fenv ft uci uei uti uai cf Phi = OK defs ->
     fenv f = Some (fid, n) ->
     find (fun '(id, _) => String.eqb id f) cf = None ->
     lookup_fun Phi f = Some (xs, body, tlab) ->
     exists fn, In (fid, Gfun (Internal fn)) defs /\
-                 lower_fundef ft (lower_exp fenv ma uci uei) (f, xs, body, tlab) = OK fn.
+                 lower_fundef ft (lower_exp fenv uci uei uti uai) (f, xs, body, tlab) = OK fn.
 Proof.
-  intros fenv ma ft uci uei cf Phi. induction Phi as [|[[[g xs0] body0] tlab0] rest IH];
+  intros fenv ft uci uei uti uai cf Phi. induction Phi as [|[[[g xs0] body0] tlab0] rest IH];
     intros defs f fid n xs body tlab Hlf Hfenv Hfind Hlk; simpl in Hlf, Hlk.
   - discriminate Hlk.
   - destruct (fenv g) as [[fid0 n0]|] eqn:Eg; [|discriminate Hlf].
@@ -331,23 +323,23 @@ Proof.
       inversion Hlk; subst xs0 body0 tlab0.
       rewrite Hfenv in Eg; inversion Eg; subst fid0 n0.
       rewrite Hfind in Hlf.
-      destruct (lower_fundef ft (lower_exp fenv ma uci uei) (f, xs, body, tlab))
+      destruct (lower_fundef ft (lower_exp fenv uci uei uti uai) (f, xs, body, tlab))
         as [func|] eqn:Elf; [|discriminate Hlf].
-      destruct (lower_fundefs fenv ma ft uci uei cf rest) as [gs|] eqn:Elfs;
+      destruct (lower_fundefs fenv ft uci uei uti uai cf rest) as [gs|] eqn:Elfs;
         [|discriminate Hlf].
       simpl in Hlf. inversion Hlf; subst defs.
       exists func. split; [left; reflexivity | reflexivity].
     + destruct (find (fun '(id, _) => String.eqb id g) cf) as [[gid genfunc]|] eqn:Efc.
       * destruct (lower_fundef ft (fun rho _ => genfunc rho) (g, xs0, body0, tlab0)) as [func|] eqn:Elf;
           [|discriminate Hlf].
-        destruct (lower_fundefs fenv ma ft uci uei cf rest) as [gs|] eqn:Elfs;
+        destruct (lower_fundefs fenv ft uci uei uti uai cf rest) as [gs|] eqn:Elfs;
           [|discriminate Hlf].
         simpl in Hlf. inversion Hlf; subst defs.
         destruct (IH gs f fid n xs body tlab eq_refl Hfenv Hfind Hlk) as [fn [Hin Helf]].
         exists fn. split; [right; exact Hin | exact Helf].
-      * destruct (lower_fundef ft (lower_exp fenv ma uci uei) (g, xs0, body0, tlab0)) as [func|] eqn:Elf;
+      * destruct (lower_fundef ft (lower_exp fenv uci uei uti uai) (g, xs0, body0, tlab0)) as [func|] eqn:Elf;
           [|discriminate Hlf].
-        destruct (lower_fundefs fenv ma ft uci uei cf rest) as [gs|] eqn:Elfs;
+        destruct (lower_fundefs fenv ft uci uei uti uai cf rest) as [gs|] eqn:Elfs;
           [|discriminate Hlf].
         simpl in Hlf. inversion Hlf; subst defs.
         destruct (IH gs f fid n xs body tlab eq_refl Hfenv Hfind Hlk) as [fn [Hin Helf]].
@@ -368,13 +360,15 @@ Proof.
 Qed.
 
 Lemma lower_exp_typed:
-  forall fenv ma uci uei,
+  forall fenv uci uei uti uai,
     (forall t c exs s re g g', mon_ok (uci t c exs g) (s, re) g' -> typeof re = tvalp) ->
     (forall t se lbrs def s re g g', mon_ok (uei t se lbrs def g) (s, re) g' -> typeof re = tvalp) ->
+    (forall f exs s re g g', mon_ok (uti f exs g) (s, re) g' -> typeof re = tvalp) ->
+    (forall k exs s re g g', mon_ok (uai k exs g) (s, re) g' -> typeof re = tvalp) ->
     forall e rho s e' g g',
-      mon_ok (lower_exp fenv ma uci uei rho e g) (s, e') g' -> typeof e' = tvalp.
+      mon_ok (lower_exp fenv uci uei uti uai rho e g) (s, e') g' -> typeof e' = tvalp.
 Proof.
-  intros fenv ma uci uei Huci Huei e.
+  intros fenv uci uei uti uai Huci Huei Huti Huai e.
   induction e as [x | x e1 e2 IHe1 IHe2 | f args | t c args
                  | t e0 brs def IHe0 IHdef | f args | e0 args IHe0];
     intros rho s e' g g' H; simpl in H.
@@ -398,31 +392,30 @@ Proof.
     apply bind_inv in Hc2. destruct Hc2 as [lbrs [g3 [Hb Hc3]]].
     apply bind_inv in Hc3. destruct Hc3 as [[sbody res_e] [g4 [Hu Hret]]].
     apply ret_inv in Hret as [Hr _]. inversion Hr; subst e'. eapply Huei; exact Hu.
-  - destruct (fenv f) as [[fid n]|].
-    + apply bind_inv in H. destruct H as [[sa exs] [g1 [Ha Hc]]].
-      apply bind_inv in Hc. destruct Hc as [r [g2 [Hg Hret]]].
-      apply ret_inv in Hret as [Hr _]. inversion Hr; subst e'. reflexivity.
-    + destruct H as [i Hi]; discriminate Hi.
-  - apply bind_inv in H. destruct H as [[ss scrut_e] [g1 [Hs Hc]]].
-    apply bind_inv in Hc. destruct Hc as [[sd def_e] [g2 [Hd Hc2]]].
-    apply bind_inv in Hc2. destruct Hc2 as [lbrs [g3 [Hb Hc3]]].
-    apply bind_inv in Hc3. destruct Hc3 as [? [? [? Hc4]]].
-    apply bind_inv in Hc4. destruct Hc4 as [? [? [? Hc5]]].
-    apply bind_inv in Hc5. destruct Hc5 as [? [? [? Hc6]]].
-    apply ret_inv in Hc6 as [Hr _]. inversion Hr; subst e' s. reflexivity.
+  - apply bind_inv in H. destruct H as [[sa exs] [g1 [Ha Hc]]].
+    apply bind_inv in Hc. destruct Hc as [[st te] [g2 [Hu Hret]]].
+    apply ret_inv in Hret as [Hr _]. inversion Hr; subst e'. eapply Huti; exact Hu.
+  - apply bind_inv in H. destruct H as [[sf k] [g1 [Hk Hc]]].
+    apply bind_inv in Hc. destruct Hc as [[sa exs] [g2 [Ha Hc2]]].
+    apply bind_inv in Hc2. destruct Hc2 as [[sp pe] [g3 [Hu Hret]]].
+    apply ret_inv in Hret as [Hr _]. inversion Hr; subst e'. eapply Huai; exact Hu.
 Qed.
 
 Lemma type_of_params_map: forall ps, type_of_params ps = map snd ps.
 Proof. induction ps as [|[id ty] r IH]; simpl; [reflexivity|rewrite IH; reflexivity]. Qed.
 
 Lemma build_program_ex_fun_compiled:
-  forall fenv ft uci uei cf extra main Phi p,
-    build_program_ex fenv ft uci uei cf extra main Phi = OK p ->
+  forall fenv ft uci uei uti uai cf extra main Phi p,
+    build_program_ex fenv ft uci uei uti uai cf extra main Phi = OK p ->
     list_norepet (map fst (prog_defs p)) ->
     (forall t c exs, trail_fresh (uci t c exs)) ->
     (forall t se lbrs def, trail_fresh (uei t se lbrs def)) ->
     (forall t c exs s re g g', mon_ok (uci t c exs g) (s, re) g' -> typeof re = tvalp) ->
     (forall t se lbrs def s re g g', mon_ok (uei t se lbrs def g) (s, re) g' -> typeof re = tvalp) ->
+    (forall f exs, trail_fresh (uti f exs)) ->
+    (forall k exs, trail_fresh (uai k exs)) ->
+    (forall f exs s re g g', mon_ok (uti f exs g) (s, re) g' -> typeof re = tvalp) ->
+    (forall k exs s re g g', mon_ok (uai k exs g) (s, re) g' -> typeof re = tvalp) ->
     forall f fid n xs body tlab,
       fenv f = Some (fid, n) ->
       find (fun '(id, _) => String.eqb id f) cf = None ->
@@ -436,19 +429,17 @@ Lemma build_program_ex_fun_compiled:
           list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
           fn_body fn = Ssequence s (Sreturn (Some e)) /\
           mon_ok (bind_params xs g0) (params, rho) g1 /\
-          mon_ok (lower_exp fenv
-                    (prog_max_arity Phi)
-                    uci uei rho body g1) (s, e) g2 /\
+          mon_ok (lower_exp fenv uci uei uti uai rho body g1) (s, e) g2 /\
           typeof e = tvalp.
 Proof.
-  intros fenv ft uci uei cf extra main Phi p Hok Hnr Hucifr Hueifr Hucity Hueity
-    f fid n xs body tlab Hfenv Hfind Hlk.
-  destruct (build_program_ex_defs _ _ _ _ _ _ _ _ _ Hok) as [defs [Hlfs [Hpdefs _]]].
-  destruct (lower_fundefs_spec _ _ _ _ _ _ _ _ _ _ _ _ _ _ Hlfs Hfenv Hfind Hlk) as [fn [Hin Helf]].
+  intros fenv ft uci uei uti uai cf extra main Phi p Hok Hnr Hucifr Hueifr Hucity Hueity
+    Hutifr Huaifr Hutity Huaity f fid n xs body tlab Hfenv Hfind Hlk.
+  destruct (build_program_ex_defs _ _ _ _ _ _ _ _ _ _ _ Hok) as [defs [Hlfs [Hpdefs _]]].
+  destruct (lower_fundefs_spec _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ Hlfs Hfenv Hfind Hlk) as [fn [Hin Helf]].
   assert (Hin': In (fid, Gfun (Internal fn)) (prog_defs p))
     by (rewrite Hpdefs; right; apply in_or_app; right; exact Hin).
   destruct (find_funct_of_In p fid (Internal fn) Hnr Hin') as [bfid [Hsym Hfunct]].
-  destruct (lower_fundef_spec _ _ _ _ _ _ _ _ _ _ Helf)
+  destruct (lower_fundef_spec _ _ _ _ _ _ _ _ _ _ _ Helf)
     as [params [rho [s [e [g1 [g2 [Hbpm [Hlem Hfn]]]]]]]].
   exists bfid, fn, params, rho, s, e, (mkgenerator ft []), g1, g2.
   pose proof (bind_params_norepet xs (mkgenerator ft []) params rho g1 Hbpm) as Hnorep.
@@ -470,7 +461,7 @@ Proof.
     destruct (Hrange x Hx) as [_ Hxlt].
     rewrite map_rev in Hy. rewrite <- in_rev in Hy.
     apply in_map_iff in Hy. destruct Hy as [[y' ty] [Hy' Hyin]]. simpl in Hy'; subst y'.
-    pose proof (lower_exp_fresh fenv _ uci uei Hucifr Hueifr body rho g1 (s,e) g2 Hlem y ty Hyin)
+    pose proof (lower_exp_fresh fenv uci uei uti uai Hucifr Hueifr Hutifr Huaifr body rho g1 (s,e) g2 Hlem y ty Hyin)
       as Hfr.
     rewrite Hg1nil in Hfr. destruct Hfr as [[]|Hyge].
     intros Heq; subst y. unfold Coqlib.Ple, Coqlib.Plt in *; lia. }
@@ -481,13 +472,17 @@ Proof.
 Qed.
 
 Lemma build_program_fun_compiled:
-  forall fenv ft uci uei cf main Phi p,
-    build_program fenv ft uci uei cf main Phi = OK p ->
+  forall fenv ft uci uei uti uai cf main Phi p,
+    build_program fenv ft uci uei uti uai cf main Phi = OK p ->
     list_norepet (map fst (prog_defs p)) ->
     (forall t c exs, trail_fresh (uci t c exs)) ->
     (forall t se lbrs def, trail_fresh (uei t se lbrs def)) ->
     (forall t c exs s re g g', mon_ok (uci t c exs g) (s, re) g' -> typeof re = tvalp) ->
     (forall t se lbrs def s re g g', mon_ok (uei t se lbrs def g) (s, re) g' -> typeof re = tvalp) ->
+    (forall f exs, trail_fresh (uti f exs)) ->
+    (forall k exs, trail_fresh (uai k exs)) ->
+    (forall f exs s re g g', mon_ok (uti f exs g) (s, re) g' -> typeof re = tvalp) ->
+    (forall k exs s re g g', mon_ok (uai k exs g) (s, re) g' -> typeof re = tvalp) ->
     forall f fid n xs body tlab,
       fenv f = Some (fid, n) ->
       find (fun '(id, _) => String.eqb id f) cf = None ->
@@ -501,12 +496,10 @@ Lemma build_program_fun_compiled:
           list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
           fn_body fn = Ssequence s (Sreturn (Some e)) /\
           mon_ok (bind_params xs g0) (params, rho) g1 /\
-          mon_ok (lower_exp fenv
-                    (prog_max_arity Phi)
-                    uci uei rho body g1) (s, e) g2 /\
+          mon_ok (lower_exp fenv uci uei uti uai rho body g1) (s, e) g2 /\
           typeof e = tvalp.
 Proof.
-  intros fenv ft uci uei cf main Phi p Hok.
+  intros fenv ft uci uei uti uai cf main Phi p Hok.
   rewrite <- build_program_ex_is_build_program in Hok.
-  exact (build_program_ex_fun_compiled fenv ft uci uei cf [] main Phi p Hok).
+  exact (build_program_ex_fun_compiled fenv ft uci uei uti uai cf [] main Phi p Hok).
 Qed.

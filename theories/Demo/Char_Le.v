@@ -13,75 +13,76 @@ Module SP := SortProgram.
 Section EvalDet.
   Variable reg: S.type_registry.
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
+  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
   Variable Phi: S.fundefs.
 
   Lemma eval_deterministic:
-    (forall sigma e v1, S.eval reg alloc_ok Phi sigma e v1 ->
-        forall v2, S.eval reg alloc_ok Phi sigma e v2 -> v1 = v2)
-    /\ (forall sigma es vs1, S.eval_args reg alloc_ok Phi sigma es vs1 ->
-        forall vs2, S.eval_args reg alloc_ok Phi sigma es vs2 -> vs1 = vs2).
+    (forall sigma e v1, S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v1 ->
+        forall v2, S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v2 -> v1 = v2)
+    /\ (forall sigma es vs1, S.eval_args reg alloc_ok alloc_ok_thunk Phi sigma es vs1 ->
+        forall vs2, S.eval_args reg alloc_ok alloc_ok_thunk Phi sigma es vs2 -> vs1 = vs2).
   Proof.
-    apply (S.eval_mut reg alloc_ok Phi
-      (fun sigma e v1 => forall v2, S.eval reg alloc_ok Phi sigma e v2 -> v1 = v2)
-      (fun sigma es vs1 => forall vs2, S.eval_args reg alloc_ok Phi sigma es vs2 -> vs1 = vs2)).
+    apply (S.eval_mut reg alloc_ok alloc_ok_thunk Phi
+      (fun sigma e v1 => forall v2, S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v2 -> v1 = v2)
+      (fun sigma es vs1 => forall vs2, S.eval_args reg alloc_ok alloc_ok_thunk Phi sigma es vs2 -> vs1 = vs2)).
     - intros sigma x v Hl v2 H2. inversion H2; subst. congruence.
     - intros sigma x e1 e2 v1 v He1 IH1 He2 IH2 v2 H2.
       clear He1 He2. inversion H2; subst.
-      match goal with H: S.eval _ _ _ _ e1 _ |- _ => apply IH1 in H; subst end.
-      match goal with H: S.eval _ _ _ _ e2 _ |- _ => apply IH2 in H; exact H end.
+      match goal with H: S.eval _ _ _ _ _ e1 _ |- _ => apply IH1 in H; subst end.
+      match goal with H: S.eval _ _ _ _ _ e2 _ |- _ => apply IH2 in H; exact H end.
     - intros sigma f xs body tlab args vs v Hlf Hlen Hea IHea Hft Hbody IHbody v2 H2.
       clear Hea Hbody. inversion H2; subst.
       match goal with
       | HA: S.lookup_fun Phi ?g = Some ?a, HB: S.lookup_fun Phi ?g = Some ?b |- _ =>
           assert (Heq: a = b) by congruence; inversion Heq; subst end.
-      match goal with H: S.eval_args _ _ _ _ args _ |- _ => apply IHea in H; subst end.
-      match goal with H: S.eval _ _ _ _ _ _ |- _ => apply IHbody in H; exact H end.
+      match goal with H: S.eval_args _ _ _ _ _ args _ |- _ => apply IHea in H; subst end.
+      match goal with H: S.eval _ _ _ _ _ _ _ |- _ => apply IHbody in H; exact H end.
     - intros sigma t c targs vs Hcons Halloc Hea IHea Hvht v2 H2.
       clear Hea. inversion H2; subst.
-      match goal with H: S.eval_args _ _ _ _ _ _ |- _ => apply IHea in H; subst end.
+      match goal with H: S.eval_args _ _ _ _ _ _ _ |- _ => apply IHea in H; subst end.
       reflexivity.
     - intros sigma t scrut branches default c vs br v Hscrut IHscrut Hfb Hlen Hbody IHbody v2 H2.
       clear Hscrut Hbody. inversion H2; subst.
-      + match goal with H: S.eval _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
+      + match goal with H: S.eval _ _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
         match goal with
         | HA: find_branch ?bs ?x = Some ?b1, HB: find_branch ?bs ?x = Some ?b2 |- _ =>
             assert (Hbe: b1 = b2) by congruence; subst end.
-        match goal with H: S.eval _ _ _ _ _ _ |- _ => apply IHbody in H; exact H end.
-      + match goal with H: S.eval _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
+        match goal with H: S.eval _ _ _ _ _ _ _ |- _ => apply IHbody in H; exact H end.
+      + match goal with H: S.eval _ _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
         congruence.
     - intros sigma t scrut branches default c vs v Hscrut IHscrut Hfb Hdef IHdef v2 H2.
       clear Hscrut Hdef. inversion H2; subst.
-      + match goal with H: S.eval _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
+      + match goal with H: S.eval _ _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
         congruence.
-      + match goal with H: S.eval _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
-        match goal with H: S.eval _ _ _ _ default _ |- _ => apply IHdef in H; exact H end.
-    - intros sigma f args vs Hea IHea v2 H2.
+      + match goal with H: S.eval _ _ _ _ _ scrut _ |- _ => apply IHscrut in H; inversion H; subst end.
+        match goal with H: S.eval _ _ _ _ _ default _ |- _ => apply IHdef in H; exact H end.
+    - intros sigma f args vs params body tlab Hea IHea Hlf Hlen Hao v2 H2.
       clear Hea. inversion H2; subst.
-      match goal with H: S.eval_args _ _ _ _ _ _ |- _ => apply IHea in H; subst end.
+      match goal with H: S.eval_args _ _ _ _ _ _ _ |- _ => apply IHea in H; subst end.
       reflexivity.
     - intros sigma e_k args f vsc vsa params body tlab v Hek IHek Hargs IHargs Hlf Hlen Hft Hbody IHbody v2 H2.
       clear Hek Hargs Hbody. inversion H2; subst.
-      match goal with H: S.eval _ _ _ _ e_k _ |- _ => apply IHek in H; inversion H; subst end.
-      match goal with H: S.eval_args _ _ _ _ args _ |- _ => apply IHargs in H; subst end.
+      match goal with H: S.eval _ _ _ _ _ e_k _ |- _ => apply IHek in H; inversion H; subst end.
+      match goal with H: S.eval_args _ _ _ _ _ args _ |- _ => apply IHargs in H; subst end.
       match goal with
       | HA: S.lookup_fun Phi ?g = Some ?a, HB: S.lookup_fun Phi ?g = Some ?b |- _ =>
           assert (Heq: a = b) by congruence; inversion Heq; subst end.
-      match goal with H: S.eval _ _ _ _ _ _ |- _ => apply IHbody in H; exact H end.
+      match goal with H: S.eval _ _ _ _ _ _ _ |- _ => apply IHbody in H; exact H end.
     - intros sigma vs2 H2. inversion H2; subst. reflexivity.
     - intros sigma e es v vs He IHe Hes IHes vs2 H2.
       clear He Hes. inversion H2; subst.
-      match goal with H: S.eval _ _ _ _ e _ |- _ => apply IHe in H; subst end.
-      match goal with H: S.eval_args _ _ _ _ es _ |- _ => apply IHes in H; subst end.
+      match goal with H: S.eval _ _ _ _ _ e _ |- _ => apply IHe in H; subst end.
+      match goal with H: S.eval_args _ _ _ _ _ es _ |- _ => apply IHes in H; subst end.
       reflexivity.
   Qed.
 End EvalDet.
 
-Lemma eval_det: forall reg alloc_ok Phi sigma e v1 v2,
-  S.eval reg alloc_ok Phi sigma e v1 ->
-  S.eval reg alloc_ok Phi sigma e v2 -> v1 = v2.
+Lemma eval_det: forall reg alloc_ok alloc_ok_thunk Phi sigma e v1 v2,
+  S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v1 ->
+  S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v2 -> v1 = v2.
 Proof.
-  intros reg alloc_ok Phi sigma e v1 v2 H1 H2.
-  exact (proj1 (eval_deterministic reg alloc_ok Phi) sigma e v1 H1 v2 H2).
+  intros reg alloc_ok alloc_ok_thunk Phi sigma e v1 v2 H1 H2.
+  exact (proj1 (eval_deterministic reg alloc_ok alloc_ok_thunk Phi) sigma e v1 H1 v2 H2).
 Qed.
 
 Local Open Scope Z_scope.
@@ -376,7 +377,10 @@ Section Discharge.
       inv_top m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
-  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg ge uei_top inv_top).
+  Variable uti: thunk_impl.
+  Variable uai: apply_impl.
+
+  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv ge uei_top uai inv_top).
 
   Lemma char_le_inputs_related: forall m a,
     cval_rel m (c2v a) (Vlong (Int64.repr (LowerClightChar.charval (c2v a)))).
@@ -405,7 +409,7 @@ Section Discharge.
       + eapply LowerClightChar.wf_fields_boolv; eauto.
       + apply Forall2_length in Hwt. rewrite repeat_length in Hwt. lia.
     - exact (proj1 (inv_top_char m c vs x)
-               (LowerClightCorrect.val_rel_open SP.reg ge uei_top inv_top m _ x Hrel)).
+               (LowerClightCorrect.val_rel_open SP.reg fenv ge uei_top uai inv_top m _ _ _ x Hrel)).
   Qed.
 
   Variable cl_a cl_b: ident.
@@ -422,7 +426,7 @@ Section Discharge.
       find (fun '(id, _) => String.eqb id f) cfuns = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval SP.reg (fun _ _ _ => True) SP.program
+      S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) SP.program
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value SP.reg) vs ->
       Forall2 (cval_rel m) vs vals ->
@@ -446,7 +450,7 @@ Section Discharge.
     clear Hrel.
     cbn [map fst S.extend_env_list] in Hsrc.
     inversion Hsrc; subst;
-      match goal with He: S.eval _ _ _ _ (S.Var "a") _ |- _ => inversion He end;
+      match goal with He: S.eval _ _ _ _ _ (S.Var "a") _ |- _ => inversion He end;
       match goal with Hl: S.lookup _ "a" = Some _ |- _ =>
         cbn in Hl; injection Hl as Hl; subst v0 end;
       apply (cval_rel_char _ _ _ _ Hwf0) in Hcv0;
@@ -462,9 +466,9 @@ Section Discharge.
     do 8 (destruct bs0 as [|? bs0]; [discriminate Hl8|]).
     destruct bs0; [|discriminate Hl8].
     destruct (charv8_c2v _ Hf0 eq_refl) as [ax Hax0].
-    match goal with Hb: S.eval _ _ _ _ (S.Elim "Char" (S.Var "b") _ _) _ |- _ =>
+    match goal with Hb: S.eval _ _ _ _ _ (S.Elim "Char" (S.Var "b") _ _) _ |- _ =>
       cbn [S.extend_env_list] in Hb; inversion Hb; subst end;
-      match goal with He: S.eval _ _ _ _ (S.Var "b") _ |- _ => inversion He end;
+      match goal with He: S.eval _ _ _ _ _ (S.Var "b") _ |- _ => inversion He end;
       match goal with Hl: S.lookup _ "b" = Some _ |- _ =>
         cbn in Hl; injection Hl as Hl; subst v1 end;
       apply (cval_rel_char _ _ _ _ Hwf1) in Hcv1;
@@ -479,24 +483,24 @@ Section Discharge.
       cbn in H; assert (Hl8b: length bs1 = 8%nat) by lia; clear H end.
     destruct (charv8_c2v bs1 Hf1 Hl8b) as [ay Hay].
     rewrite Hax0 in *. rewrite Hay in *.
-    assert (Hcall: S.eval SP.reg talloc SP.program
+    assert (Hcall: S.eval SP.reg talloc (fun _ _ => True) SP.program
        (S.ECons "a" (c2v ax) (S.ECons "b" (c2v ay) S.ENil))
        (S.Call "char_le" [S.Var "a"; S.Var "b"]) (b2v (ble ax ay))).
     { apply eval_char_le; apply S.eval_var; reflexivity. }
     inversion Hcall; subst.
     match goal with H: S.lookup_fun SP.program "char_le" = Some _ |- _ =>
       vm_compute in H; injection H as H; subst end.
-    repeat match goal with H: S.eval_args _ _ _ _ (_ :: _) _ |- _ =>
+    repeat match goal with H: S.eval_args _ _ _ _ _ (_ :: _) _ |- _ =>
       inversion H; subst; clear H end.
-    repeat match goal with H: S.eval_args _ _ _ _ [] _ |- _ =>
+    repeat match goal with H: S.eval_args _ _ _ _ _ [] _ |- _ =>
       inversion H; subst; clear H end.
-    repeat match goal with He: S.eval _ _ _ _ (S.Var _) _ |- _ =>
+    repeat match goal with He: S.eval _ _ _ _ _ (S.Var _) _ |- _ =>
       inversion He; subst; clear He end.
     repeat match goal with Hl: S.lookup _ _ = Some _ |- _ =>
       cbn in Hl; injection Hl as Hl; subst end.
     clear Hcall.
-    match goal with H: S.eval _ _ _ _ _ (b2v (ble ax ay)) |- _ => rename H into Hbe end.
-    pose proof (eval_det _ _ _ _ _ _ _ Hsrc Hbe) as Hv.
+    match goal with H: S.eval _ _ _ _ _ _ (b2v (ble ax ay)) |- _ => rename H into Hbe end.
+    pose proof (eval_det _ _ _ _ _ _ _ _ Hsrc Hbe) as Hv.
     destruct (char_le_install fid n Hfenv) as [b [Hsym Hfun]].
     exists m, (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
     split; [|split].

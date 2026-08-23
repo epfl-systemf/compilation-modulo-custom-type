@@ -16,18 +16,11 @@ Section Default.
   Variable ge: genv.
   Hypothesis Hptr64: Archi.ptr64 = true.
 
-  Lemma load_result_tvalp: forall x,
-    val_casted x tvalp -> Val.load_result Mptr x = x.
-  Proof.
-    intros x Hc. unfold Mptr; rewrite Hptr64.
-    inversion Hc; subst.
-    - simpl. rewrite Hptr64; reflexivity.
-    - congruence.
-    - reflexivity.
-  Qed.
-
-  Definition tagval (t: S.typename) (c: S.cname): val :=
-    Vlong (Int64.repr (Z.of_nat (tag reg t c))).
+  Notation load_result_tvalp := (LowerClightCorrect.load_result_tvalp Hptr64).
+  Notation sizeof_tvalp := (LowerClightCorrect.sizeof_tvalp ge Hptr64).
+  Notation slot_sem := (LowerClightCorrect.slot_sem ge Hptr64).
+  Notation slot_addr := (LowerClightCorrect.slot_addr ge Hptr64).
+  Notation sem_cast_tulong_tvalp := (LowerClightCorrect.sem_cast_tulong_tvalp Hptr64).
 
   Definition foff (i: nat): Z := (8 * (Z.of_nat i + 1))%Z.
 
@@ -77,171 +70,6 @@ Section Default.
       + replace (i0 + S k')%nat with (S i0 + k')%nat by lia.
         exact (IH k' w Hk).
   Qed.
-
-  Definition boxed_inv (m: mem) (v: S.value) (x: val): Prop :=
-    match v with
-    | S.VConstr t c vs =>
-        exists b xs,
-          x = Vptr b Ptrofs.zero /\
-          Mem.load Mptr m b (slot_at Ptrofs.zero 0) = Some (tagval t c) /\
-          mfields m b Ptrofs.zero 0 xs /\
-          Datatypes.length xs = Datatypes.length vs
-    | _ => False
-    end.
-
-  Lemma boxed_inv_incr: forall m v x,
-      boxed_inv m v x -> forall m', mem_incr m m' -> boxed_inv m' v x.
-  Proof.
-    intros m v x Hi m' Hincr. destruct v as [t c vs|]; [|contradiction].
-    destruct Hi as (b & xs & -> & Htag & Hmf & Hlen).
-    exists b, xs. split; [reflexivity|].
-    split; [apply Hincr; exact Htag|].
-    split; [eapply mfields_incr; eassumption | exact Hlen].
-  Qed.
-
-  Variable uei_top: S.typename -> elim_impl.
-  Variable inv_top: mem -> S.value -> val -> Prop.
-
-  Notation grel := (LowerClightCorrect.val_rel reg ge uei_top inv_top).
-
-  Definition concrete_rel (m: mem) (t: S.typename) (c: S.cname)
-    (vs: list S.value) (x: val): Prop :=
-    exists b xs,
-      x = Vptr b Ptrofs.zero /\
-      Mem.load Mptr m b (slot_at Ptrofs.zero 0) = Some (tagval t c) /\
-      mfields m b Ptrofs.zero 0 xs /\
-      Forall2 (grel m) vs xs.
-
-  Lemma concrete_rel_incr: forall m t c vs x,
-      concrete_rel m t c vs x -> forall m', mem_incr m m' -> concrete_rel m' t c vs x.
-  Proof.
-    intros m t c vs x (b & xs & -> & Htag & Hmf & Hvs) m' Hincr.
-    exists b, xs. split; [reflexivity|].
-    split; [apply Hincr; exact Htag|].
-    split; [eapply mfields_incr; eassumption|].
-    eapply Forall2_impl; [|exact Hvs].
-    intros ?? Hr. eapply LowerClightCorrect.val_rel_incr; eassumption.
-  Qed.
-
-  Hypothesis malloc_link:
-    exists b, Genv.find_symbol ge _malloc = Some b /\
-      Genv.find_funct ge (Vptr b Ptrofs.zero)
-        = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
-
-  Lemma mem_incr_alloc:
-    forall m lo hi m' b, Mem.alloc m lo hi = (m', b) -> mem_incr m m'.
-  Proof.
-    unfold mem_incr. intros m lo hi m' b Ha chunk b0 ofs v Hl.
-    eapply Mem.load_alloc_other; eauto.
-  Qed.
-
-  Lemma mem_incr_store_fresh:
-    forall chunk m1 b ofs v m2 m,
-      mem_incr m m1 -> Ple (Mem.nextblock m) b ->
-      Mem.store chunk m1 b ofs v = Some m2 -> mem_incr m m2.
-  Proof.
-    unfold mem_incr.
-    intros chunk m1 b ofs v m2 m Hincr Hge Hstore chunk0 b0 ofs0 v0 Hl.
-    assert (Hvb: Mem.valid_block m b0).
-    { eapply Mem.valid_access_valid_block.
-      eapply Mem.valid_access_implies; [ eapply Mem.load_valid_access; exact Hl | constructor ]. }
-    erewrite Mem.load_store_other; [ apply Hincr; exact Hl | exact Hstore | ].
-    left. unfold Mem.valid_block, Plt, Ple in *. lia.
-  Qed.
-
-  Lemma exec_malloc:
-    forall le m r ty,
-    exists b m',
-      Clight2.exec_stmt ge empty_env le m
-        (Scall (Some r) (Evar _malloc ty_malloc) [Esizeof ty tulong])
-        E0 (PTree.set r (Vptr b Ptrofs.zero) le) m' Out_normal /\
-      mem_incr m m' /\ Ple (Mem.nextblock m) b /\
-      Mem.range_perm m' b 0 (Ptrofs.unsigned (Ptrofs.repr (sizeof ge ty))) Cur Freeable.
-  Proof.
-    intros le m r ty.
-    destruct malloc_link as [bm [Hsym Hfunct]].
-    set (sz := Ptrofs.repr (sizeof ge ty)).
-    destruct (Mem.alloc m (- size_chunk Mptr) (Ptrofs.unsigned sz)) as [m1 b] eqn:Halloc.
-    assert (Hva: Mem.valid_access m1 Mptr b (- size_chunk Mptr) Writable).
-    { eapply Mem.valid_access_implies;
-        [ eapply Mem.valid_access_alloc_same;
-            [ exact Halloc
-            | lia
-            | pose proof (Ptrofs.unsigned_range sz); lia
-            | apply Z.divide_opp_r; apply align_size_chunk_divides ]
-        | constructor ]. }
-    destruct (Mem.valid_access_store m1 Mptr b (- size_chunk Mptr) (Vptrofs sz) Hva) as [m2 Hstore].
-    pose proof (Mem.alloc_result _ _ _ _ _ Halloc) as Hbr.
-    exists b, m2. split; [| split; [| split]].
-    - eapply exec_Scall with (optid := Some r) (vres := Vptr b Ptrofs.zero).
-      + reflexivity.
-      + eapply eval_Elvalue;
-          [ apply eval_Evar_global; [ apply PTree.gempty | exact Hsym ]
-          | apply deref_loc_reference; reflexivity ].
-      + eapply eval_Econs; [ apply eval_Esizeof | | apply eval_Enil ].
-        unfold Vptrofs; rewrite Hptr64; reflexivity.
-      + exact Hfunct.
-      + reflexivity.
-      + eapply eval_funcall_external.
-        eapply extcall_malloc_sem_intro; [ exact Halloc | exact Hstore ].
-    - eapply mem_incr_store_fresh; [ eapply mem_incr_alloc; exact Halloc | | exact Hstore ].
-      rewrite Hbr. apply Ple_refl.
-    - rewrite Hbr. apply Ple_refl.
-    - intros ofs Hofs. eapply Mem.perm_store_1; [ exact Hstore |].
-      eapply Mem.perm_alloc_2; [ exact Halloc |].
-      pose proof (size_chunk_pos Mptr). lia.
-  Qed.
-
-  Definition uci (t: S.typename) (c: S.cname): constr_impl :=
-    fun exs =>
-      p <- gensym tvalp ;;
-      ret (Ssequence
-             (Scall (Some p) (Evar _malloc ty_malloc)
-                    [Esizeof (Tarray tvalp (Z.of_nat (S (length exs))) noattr) tulong])
-             (Ssequence
-                (Sassign (slot p 0) (c_long (Z.of_nat (tag reg t c))))
-                (store_fields p 0 exs)),
-           Etempvar p tvalp).
-
-  Lemma sizeof_tvalp: sizeof ge tvalp = 8%Z.
-  Proof. unfold tvalp, sizeof. rewrite Hptr64. reflexivity. Qed.
-
-  Lemma slot_sem: forall (m: mem) b ofs i,
-      (Z.of_nat i <= Int.max_signed)%Z ->
-      sem_binary_operation ge Oadd (Vptr b ofs) (Tpointer tvalp noattr)
-        (Vint (Int.repr (Z.of_nat i))) tint m
-      = Some (Vptr b (Ptrofs.add ofs (Ptrofs.repr (8 * Z.of_nat i)))).
-  Proof.
-    intros m b ofs i Hi.
-    assert (HMu: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
-    assert (HIs: Int.max_signed = 2147483647%Z) by reflexivity.
-    change (Some (Vptr b (Ptrofs.add ofs
-              (Ptrofs.mul (Ptrofs.repr (sizeof ge tvalp)) (Ptrofs.of_ints (Int.repr (Z.of_nat i))))))
-            = Some (Vptr b (Ptrofs.add ofs (Ptrofs.repr (8 * Z.of_nat i))))).
-    rewrite sizeof_tvalp.
-    unfold Ptrofs.of_ints. rewrite Int.signed_repr by (pose proof Int.min_signed_neg; lia).
-    unfold Ptrofs.mul.
-    rewrite (Ptrofs.unsigned_repr 8) by lia.
-    rewrite (Ptrofs.unsigned_repr (Z.of_nat i)) by lia.
-    reflexivity.
-  Qed.
-
-  Lemma slot_addr: forall p0 b ofs i le1 mm,
-    le1 ! p0 = Some (Vptr b ofs) ->
-    (Z.of_nat i <= Int.max_signed)%Z ->
-    eval_lvalue ge empty_env le1 mm (slot p0 i) b
-      (Ptrofs.add ofs (Ptrofs.repr (8 * Z.of_nat i))) Full.
-  Proof.
-    intros p0 b ofs i le1 mm Hp0 Hi.
-    unfold slot. apply eval_Ederef. eapply eval_Ebinop.
-    - apply eval_Etempvar. exact Hp0.
-    - apply eval_Econst_int.
-    - apply slot_sem. exact Hi.
-  Qed.
-
-  Lemma sem_cast_tulong_tvalp: forall (m: mem) n,
-      sem_cast (Vlong n) tulong tvalp m = Some (Vlong n).
-  Proof. intros m n. unfold sem_cast. simpl. rewrite Hptr64. reflexivity. Qed.
 
   Lemma store_fields_correct:
     forall exs xs p0 b le1 m,
@@ -315,6 +143,439 @@ Section Default.
       { erewrite Mem.load_store_other; [exact Hl | exact Hst | right; left; exact Hofs]. }
       apply Hpres'; [ unfold foff in *; lia | exact Hl2 ].
   Qed.
+
+
+  Definition tagval (t: S.typename) (c: S.cname): val :=
+    Vlong (Int64.repr (Z.of_nat (tag reg t c))).
+
+  Definition boxed_inv (m: mem) (v: S.value) (x: val): Prop :=
+    match v with
+    | S.VConstr t c vs =>
+        exists b xs,
+          x = Vptr b Ptrofs.zero /\
+          Mem.load Mptr m b (slot_at Ptrofs.zero 0) = Some (tagval t c) /\
+          mfields m b Ptrofs.zero 0 xs /\
+          Datatypes.length xs = Datatypes.length vs
+    | _ => False
+    end.
+
+  Lemma boxed_inv_incr: forall m v x,
+      boxed_inv m v x -> forall m', mem_incr m m' -> boxed_inv m' v x.
+  Proof.
+    intros m v x Hi m' Hincr. destruct v as [t c vs|]; [|contradiction].
+    destruct Hi as (b & xs & -> & Htag & Hmf & Hlen).
+    exists b, xs. split; [reflexivity|].
+    split; [apply Hincr; exact Htag|].
+    split; [eapply mfields_incr; eassumption | exact Hlen].
+  Qed.
+
+  Variable uei_top: S.typename -> elim_impl.
+  Variable inv_top: mem -> S.value -> val -> Prop.
+
+  Definition uti: thunk_impl :=
+    fun f exs =>
+      match fenv f with
+      | Some (fid, n) =>
+          p <- gensym tvalp ;;
+          ret (Scall (Some p) (Evar _malloc ty_malloc)
+                 [Esizeof (Tarray tvalp (2 + Z.of_nat (length exs)) noattr) tulong] ·
+               Sassign (slot p 0) (Evar fid (ty_fn_n n)) ·
+               Sassign (slot p 1) (c_int (Z.of_nat (length exs))) ·
+               store_fields p 1 exs,
+               Etempvar p tvalp)
+      | None => fail (msg "uti: unbound function in Thunk")
+      end.
+
+  Definition uai: apply_impl :=
+    fun k exs =>
+      kargs <- gensym tvalp ;;
+      fp <- gensym tvalp ;;
+      cnt <- gensym tulong ;;
+      r <- gensym tvalp ;;
+      ret (Sset kargs k ·
+           Sset fp (slot kargs 0) ·
+           Sset cnt (slot kargs 1) ·
+           Sswitch (Ebinop Oadd (Etempvar cnt tulong)
+                                (c_long (Z.of_nat (length exs))) tulong)
+             (apply_cascade
+                (fun n => Scall (Some r) (Etempvar fp (ty_fn_n n))
+                            (slots kargs 1 (n - length exs) ++ exs) · Sbreak)
+                (prog_max_arity Phi)),
+           Etempvar r tvalp).
+
+  Lemma uti_fresh: forall f exs, trail_fresh (uti f exs).
+  Proof.
+    intros f exs. unfold uti.
+    destruct (fenv f) as [[fid n]|]; [|apply trail_fresh_fail].
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros p. apply trail_fresh_ret.
+  Qed.
+
+  Lemma uai_fresh: forall k exs, trail_fresh (uai k exs).
+  Proof.
+    intros k exs. unfold uai.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros kargs.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros fp.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros cnt.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros r.
+    apply trail_fresh_ret.
+  Qed.
+
+  Lemma uti_typeof: forall f exs s re g g',
+      mon_ok (uti f exs g) (s, re) g' -> typeof re = tvalp.
+  Proof.
+    intros f exs s re g g' H. unfold uti in H.
+    destruct (fenv f) as [[fid n]|]; [|destruct H as [i Hi]; discriminate Hi].
+    monadInv H. monadInv H. reflexivity.
+  Qed.
+
+  Lemma uai_typeof: forall k exs s re g g',
+      mon_ok (uai k exs g) (s, re) g' -> typeof re = tvalp.
+  Proof.
+    intros k exs s re g g' H. unfold uai in H.
+    repeat (apply bind_inv in H; destruct H as [? [? [? H]]]).
+    apply ret_inv in H as [Hr _]. inversion Hr. reflexivity.
+  Qed.
+
+  Lemma uai_res_shape: forall k exs g sp pe g',
+      mon_ok (uai k exs g) (sp, pe) g' ->
+      exists ri, pe = Etempvar ri tvalp /\ Plt ri (gen_next g').
+  Proof.
+    intros k exs g sp pe g' Hmon. unfold uai in Hmon.
+    do 4 (monadInv Hmon; monadInv EQ). monadInv Hmon.
+    rewrite ?gen_next_mk.
+    eexists. split; [reflexivity|]. unfold Plt; lia.
+  Qed.
+
+  Lemma fold_max_arity_mono: forall (defs: S.fundefs) a,
+      (a <= fold_left (fun a '(_, ys, _, _) => Nat.max a (Datatypes.length ys)) defs a)%nat.
+  Proof.
+    induction defs as [|[[[g ys] bd] tl] rest IH]; intros a; simpl; [lia|].
+    etransitivity; [|apply IH]. lia.
+  Qed.
+
+  Lemma lookup_fun_arity_le: forall (defs: S.fundefs) acc f xs body tlab,
+      S.lookup_fun defs f = Some (xs, body, tlab) ->
+      (Datatypes.length xs <=
+         fold_left (fun a '(_, ys, _, _) => Nat.max a (Datatypes.length ys)) defs acc)%nat.
+  Proof.
+    induction defs as [|[[[g ys] bd] tl] rest IH]; intros acc f xs body tlab H;
+      simpl in H; [discriminate|].
+    simpl. destruct (String.eqb f g).
+    - injection H as -> -> ->.
+      etransitivity; [|apply fold_max_arity_mono]. lia.
+    - eapply IH; exact H.
+  Qed.
+
+  Lemma lookup_fun_max_arity: forall f xs body tlab,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      (Datatypes.length xs <= prog_max_arity Phi)%nat.
+  Proof.
+    intros. unfold prog_max_arity. eapply lookup_fun_arity_le; eassumption.
+  Qed.
+
+  Lemma slots_snoc: forall p i n,
+      slots p i (S n) = slots p i n ++ [slot p (i + S n)].
+  Proof. intros p i n. unfold slots. reflexivity. Qed.
+
+  Lemma slots_cons: forall n p i,
+      slots p i (S n) = slot p (S i) :: slots p (S i) n.
+  Proof.
+    induction n as [|n IH]; intros p i.
+    - unfold slots. simpl. rewrite Nat.add_1_r. reflexivity.
+    - rewrite slots_snoc, IH, slots_snoc.
+      rewrite <- app_comm_cons.
+      replace (i + S (S n))%nat with (S i + S n)%nat by lia.
+      reflexivity.
+  Qed.
+
+  Lemma sem_add_ulong: forall mm a c,
+      sem_binary_operation ge Oadd (Vlong a) tulong (Vlong c) tulong mm
+      = Some (Vlong (Int64.add a c)).
+  Proof.
+    intros mm a c. simpl. unfold sem_add, sem_binarith. simpl.
+    unfold sem_cast. simpl. rewrite Hptr64. reflexivity.
+  Qed.
+
+  Lemma slots_typeof: forall k p i,
+      Forall (fun e => typeof e = tvalp) (slots p i k).
+  Proof.
+    induction k as [|k IH]; intros p i; [constructor|].
+    rewrite slots_cons. constructor; [reflexivity | apply IH].
+  Qed.
+
+  Lemma slot_eval: forall p i b ofs le m w,
+      le ! p = Some (Vptr b ofs) ->
+      (Z.of_nat i <= Int.max_signed)%Z ->
+      Mem.load Mptr m b (slot_at ofs i) = Some w ->
+      eval_expr ge empty_env le m (slot p i) w.
+  Proof.
+    intros p i b ofs le m w Hp Hi Hld.
+    eapply eval_Elvalue.
+    - apply slot_addr; eassumption.
+    - eapply deref_loc_value; [reflexivity|].
+      unfold Mem.loadv, slot_at in *. exact Hld.
+  Qed.
+
+  Lemma slots_eval: forall ws p i b le m,
+      le ! p = Some (Vptr b Ptrofs.zero) ->
+      mfields m b Ptrofs.zero i ws ->
+      (Z.of_nat (i + Datatypes.length ws) <= Int.max_signed)%Z ->
+      Forall2 (eval_expr ge empty_env le m) (slots p i (Datatypes.length ws)) ws.
+  Proof.
+    induction ws as [|w ws IH]; intros p i b le m Hp Hmf Hb.
+    - constructor.
+    - simpl Datatypes.length. rewrite slots_cons.
+      inversion Hmf as [|i0 x xs Hload Hmf' Hi0 Hxs]; subst.
+      constructor.
+      + eapply slot_eval; [exact Hp | simpl in Hb; lia | exact Hload].
+      + eapply IH; [exact Hp | exact Hmf' | simpl in Hb; lia].
+  Qed.
+
+  Lemma select_switch_case_cascade: forall s n k,
+      (k <= n)%nat ->
+      select_switch_case (Z.of_nat k) (apply_cascade s n)
+      = Some (LScons (Some (Z.of_nat k)) (s k)
+                (match k with O => LSnil | S k' => apply_cascade s k' end)).
+  Proof.
+    intros s n. induction n as [|n IH]; intros k Hk.
+    - assert (Hk0: k = 0%nat) by lia. subst k. simpl. reflexivity.
+    - destruct (Nat.eq_dec k (S n)) as [Hke|Hne].
+      + subst k. cbn [apply_cascade select_switch_case].
+        rewrite zeq_true. reflexivity.
+      + simpl. rewrite zeq_false.
+        * apply IH. lia.
+        * intro Hc. apply Hne. lia.
+  Qed.
+
+  Lemma select_switch_cascade: forall s n k,
+      (k <= n)%nat ->
+      select_switch (Z.of_nat k) (apply_cascade s n)
+      = LScons (Some (Z.of_nat k)) (s k)
+          (match k with O => LSnil | S k' => apply_cascade s k' end).
+  Proof.
+    intros s n k Hk. unfold select_switch.
+    rewrite (select_switch_case_cascade s n k Hk). reflexivity.
+  Qed.
+
+  Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai inv_top).
+  Notation ahit := (LowerClightCorrect.apply_hit fenv ge uai).
+
+  Lemma eval_exprlist_casted:
+    forall le m0 es vals,
+      Forall2 (eval_expr ge empty_env le m0) es vals ->
+      Forall (fun e => typeof e = tvalp) es ->
+      Forall (fun x => val_casted x tvalp) vals ->
+      eval_exprlist ge empty_env le m0 es (List.repeat tvalp (Datatypes.length es)) vals.
+  Proof.
+    induction 1; intros Hty Hc; [constructor|].
+    inversion Hty as [|? ? Hty1 Hty2]; subst.
+    inversion Hc as [|? ? Hc1 Hc2]; subst.
+    econstructor; [exact H | rewrite Hty1; apply cast_val_casted; exact Hc1 |].
+    apply IHForall2; assumption.
+  Qed.
+
+  Lemma thunk_apply_hit:
+    forall f fid n bf b vs xs mm,
+      fenv f = Some (fid, n) ->
+      Genv.find_symbol ge fid = Some bf ->
+      (n <= prog_max_arity Phi)%nat ->
+      (Z.of_nat n + 1 <= Int.max_signed)%Z ->
+      Mem.load Mptr mm b 0 = Some (Vptr bf Ptrofs.zero) ->
+      Mem.load Mptr mm b 8 = Some (Vlong (Int64.repr (Z.of_nat (Datatypes.length vs)))) ->
+      mfields mm b Ptrofs.zero 1 xs ->
+      Forall2 (grel mm) vs xs ->
+      ahit f (Datatypes.length vs) mm (Vptr b Ptrofs.zero) (Forall2 (grel mm) vs).
+  Proof.
+    intros f fid n bf b vs xs mm Ef Hsym Hmax Hnb Hld0 Hld1 Hmf Hvr.
+    assert (HIs: Int.max_signed = 2147483647%Z) by reflexivity.
+    assert (HLu: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
+    assert (HMu: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
+    assert (Hlenx: Datatypes.length xs = Datatypes.length vs)
+      by (symmetry; eapply Forall2_length; exact Hvr).
+    assert (Hcast: Forall (fun w => val_casted w tvalp) xs).
+    { clear -Hvr. induction Hvr; constructor; auto.
+      eapply LowerClightCorrect.val_rel_casted; eassumption. }
+    unfold LowerClightCorrect.apply_hit.
+    exists fid, n. split; [exact Ef|].
+    intros k_e exs' argvals g0 sp pe g0' le0 Huai Hevk Hevargs Hexs' Hcasted Harity.
+    unfold uai in Huai.
+    apply bind_inv in Huai as (kargs & ga & Ekargs & Huai).
+    apply bind_inv in Huai as (fp & gb & Efp & Huai).
+    apply bind_inv in Huai as (cnt & gc & Ecnt & Huai).
+    apply bind_inv in Huai as (rr & gd & Err & Huai).
+    apply ret_inv in Huai as [Hres Hgd].
+    apply gensym_inv in Ekargs as [Hkargs Hga].
+    apply gensym_inv in Efp as [Hfp Hgb].
+    apply gensym_inv in Ecnt as [Hcnt Hgc].
+    apply gensym_inv in Err as [Hrr Hgd2].
+    subst ga gb gc gd. rewrite ?gen_next_mk in *.
+    injection Hres as Hsp Hpe. subst sp pe.
+    set (lea := PTree.set kargs (Vptr b Ptrofs.zero) le0) in *.
+    set (leb := PTree.set fp (Vptr bf Ptrofs.zero) lea) in *.
+    set (lec := PTree.set cnt (Vlong (Int64.repr (Z.of_nat (Datatypes.length vs)))) leb) in *.
+    assert (Hlt: forall i, Plt i (gen_next g0) ->
+                           i <> kargs /\ i <> fp /\ i <> cnt /\ i <> rr).
+    { intros i Hi. subst kargs fp cnt rr. unfold Plt in Hi. repeat split; lia. }
+    assert (Hpres: forall i, Plt i (gen_next g0) -> lec ! i = le0 ! i).
+    { intros i Hi. destruct (Hlt i Hi) as (H1 & H2 & H3 & _).
+      unfold lec, leb, lea. rewrite !PTree.gso by assumption. reflexivity. }
+    assert (Hkl: lec ! kargs = Some (Vptr b Ptrofs.zero)).
+    { unfold lec, leb, lea. rewrite !PTree.gso by (subst kargs fp cnt; unfold Plt; lia).
+      apply PTree.gss. }
+    assert (Hfl: lec ! fp = Some (Vptr bf Ptrofs.zero)).
+    { unfold lec, leb. rewrite PTree.gso by (subst fp cnt; lia). apply PTree.gss. }
+    assert (Hcl: lec ! cnt = Some (Vlong (Int64.repr (Z.of_nat (Datatypes.length vs)))))
+      by (unfold lec; apply PTree.gss).
+    exists xs. split; [exact Hvr|]. split; [exact Hlenx|].
+    intros m3 vres Hcall.
+    assert (Hexs2: Forall2 (fun e w => eval_expr ge empty_env lec mm e w) exs' argvals).
+    { clear -Hevargs Hexs' Hpres.
+      induction Hevargs as [|e w es ws He Hes IH]; [constructor|].
+      inversion Hexs' as [|? ? He1 He2]; subst.
+      destruct He1 as (i & -> & Hi).
+      constructor; [|apply IH; exact He2].
+      apply eval_Etempvar. rewrite Hpres by exact Hi.
+      eapply LowerClightCorrect.eval_Etempvar_inv; exact He. }
+    assert (Hslots: Forall2 (eval_expr ge empty_env lec mm)
+                      (slots kargs 1 (Datatypes.length vs)) xs).
+    { rewrite <- Hlenx. eapply slots_eval; [exact Hkl | exact Hmf | rewrite Hlenx; lia]. }
+    assert (Hargs: eval_exprlist ge empty_env lec mm
+                     (slots kargs 1 (n - Datatypes.length exs')%nat ++ exs')
+                     (List.repeat tvalp n) (xs ++ argvals)).
+    { replace (n - Datatypes.length exs')%nat with (Datatypes.length vs) by lia.
+      assert (Hln: Datatypes.length (slots kargs 1 (Datatypes.length vs) ++ exs') = n).
+      { rewrite length_app, (Forall2_length Hslots), Hlenx. lia. }
+      rewrite <- Hln.
+      apply eval_exprlist_casted.
+      + apply Forall2_app; assumption.
+      + apply Forall_app. split.
+        * apply slots_typeof.
+        * clear -Hexs'. eapply Forall_impl; [|exact Hexs'].
+          intros e (i & -> & _). reflexivity.
+      + apply Forall_app. split; [exact Hcast | exact Hcasted]. }
+    assert (Hpieces: exists bb fd,
+               Genv.find_symbol ge fid = Some bb /\
+               Genv.find_funct_ptr ge bb = Some fd /\
+               type_of_fundef fd = ty_fn_n n /\
+               Clight2.eval_funcall ge mm fd (xs ++ argvals) E0 m3 vres).
+    { inversion Hcall; subst; eauto 10. }
+    destruct Hpieces as (bb & fd & Hsym0 & Hfunct & Htyfd & Hfun).
+    rewrite Hsym in Hsym0. injection Hsym0 as Hbb. subst bb.
+    exists (PTree.set rr vres lec).
+    split.
+    { eapply exec_Sseq_E0; [apply exec_Sset; exact Hevk|].
+      eapply exec_Sseq_E0.
+      { apply exec_Sset. eapply slot_eval;
+          [ unfold lea; apply PTree.gss
+          | simpl; lia
+          | rewrite (slot_at_zero 0) by lia; exact Hld0 ]. }
+      eapply exec_Sseq_E0.
+      { apply exec_Sset. eapply slot_eval;
+          [ unfold leb, lea; rewrite PTree.gso by (subst kargs fp; lia); apply PTree.gss
+          | simpl; lia
+          | rewrite (slot_at_zero 1) by lia; exact Hld1 ]. }
+      eapply exec_Sswitch with (n := Z.of_nat n) (out := Out_break).
+      - assert (Hadd: Int64.add (Int64.repr (Z.of_nat (Datatypes.length vs)))
+                                (Int64.repr (Z.of_nat (Datatypes.length exs')))
+                      = Int64.repr (Z.of_nat n)).
+        { unfold Int64.add. rewrite !Int64.unsigned_repr by lia. f_equal. lia. }
+        eapply eval_Ebinop; [apply eval_Etempvar; exact Hcl | apply eval_Econst_long |].
+        rewrite sem_add_ulong, Hadd. reflexivity.
+      - unfold sem_switch_arg. simpl. rewrite Int64.unsigned_repr by lia. reflexivity.
+      - rewrite select_switch_cascade by exact Hmax. simpl.
+        eapply exec_Sseq_2; [|discriminate].
+        eapply exec_Sseq_1 with (t1 := E0) (t2 := E0); [|apply exec_Sbreak].
+        eapply exec_Scall with (vres := vres);
+          [ reflexivity
+          | apply eval_Etempvar; exact Hfl
+          | exact Hargs
+          | unfold Genv.find_funct; rewrite dec_eq_true; exact Hfunct
+          | exact Htyfd
+          | exact Hfun ]. }
+    split; [apply eval_Etempvar; apply PTree.gss|].
+    intros i Hi. destruct (Hlt i Hi) as (H1 & H2 & H3 & H4).
+    rewrite PTree.gso by assumption. apply Hpres; exact Hi.
+  Qed.
+
+
+  Definition concrete_rel (m: mem) (t: S.typename) (c: S.cname)
+    (vs: list S.value) (x: val): Prop :=
+    exists b xs,
+      x = Vptr b Ptrofs.zero /\
+      Mem.load Mptr m b (slot_at Ptrofs.zero 0) = Some (tagval t c) /\
+      mfields m b Ptrofs.zero 0 xs /\
+      Forall2 (grel m) vs xs.
+
+  Lemma concrete_rel_incr: forall m t c vs x,
+      concrete_rel m t c vs x -> forall m', mem_incr m m' -> concrete_rel m' t c vs x.
+  Proof.
+    intros m t c vs x (b & xs & -> & Htag & Hmf & Hvs) m' Hincr.
+    exists b, xs. split; [reflexivity|].
+    split; [apply Hincr; exact Htag|].
+    split; [eapply mfields_incr; eassumption|].
+    eapply Forall2_impl; [|exact Hvs].
+    intros ?? Hr. eapply LowerClightCorrect.val_rel_incr; eassumption.
+  Qed.
+
+  Hypothesis malloc_link:
+    exists b, Genv.find_symbol ge _malloc = Some b /\
+      Genv.find_funct ge (Vptr b Ptrofs.zero)
+        = Some (Ctypes.External EF_malloc [tulong] tvoidptr cc_default).
+
+  Lemma exec_malloc:
+    forall le m r ty,
+    exists b m',
+      Clight2.exec_stmt ge empty_env le m
+        (Scall (Some r) (Evar _malloc ty_malloc) [Esizeof ty tulong])
+        E0 (PTree.set r (Vptr b Ptrofs.zero) le) m' Out_normal /\
+      mem_incr m m' /\ Ple (Mem.nextblock m) b /\
+      Mem.range_perm m' b 0 (Ptrofs.unsigned (Ptrofs.repr (sizeof ge ty))) Cur Freeable.
+  Proof.
+    intros le m r ty.
+    destruct malloc_link as [bm [Hsym Hfunct]].
+    set (sz := Ptrofs.repr (sizeof ge ty)).
+    destruct (Mem.alloc m (- size_chunk Mptr) (Ptrofs.unsigned sz)) as [m1 b] eqn:Halloc.
+    assert (Hva: Mem.valid_access m1 Mptr b (- size_chunk Mptr) Writable).
+    { eapply Mem.valid_access_implies;
+        [ eapply Mem.valid_access_alloc_same;
+            [ exact Halloc
+            | lia
+            | pose proof (Ptrofs.unsigned_range sz); lia
+            | apply Z.divide_opp_r; apply align_size_chunk_divides ]
+        | constructor ]. }
+    destruct (Mem.valid_access_store m1 Mptr b (- size_chunk Mptr) (Vptrofs sz) Hva) as [m2 Hstore].
+    pose proof (Mem.alloc_result _ _ _ _ _ Halloc) as Hbr.
+    exists b, m2. split; [| split; [| split]].
+    - eapply exec_Scall with (optid := Some r) (vres := Vptr b Ptrofs.zero).
+      + reflexivity.
+      + eapply eval_Elvalue;
+          [ apply eval_Evar_global; [ apply PTree.gempty | exact Hsym ]
+          | apply deref_loc_reference; reflexivity ].
+      + eapply eval_Econs; [ apply eval_Esizeof | | apply eval_Enil ].
+        unfold Vptrofs; rewrite Hptr64; reflexivity.
+      + exact Hfunct.
+      + reflexivity.
+      + eapply eval_funcall_external.
+        eapply extcall_malloc_sem_intro; [ exact Halloc | exact Hstore ].
+    - eapply mem_incr_store_fresh; [ eapply mem_incr_alloc; exact Halloc | | exact Hstore ].
+      rewrite Hbr. apply Ple_refl.
+    - rewrite Hbr. apply Ple_refl.
+    - intros ofs Hofs. eapply Mem.perm_store_1; [ exact Hstore |].
+      eapply Mem.perm_alloc_2; [ exact Halloc |].
+      pose proof (size_chunk_pos Mptr). lia.
+  Qed.
+
+  Definition uci (t: S.typename) (c: S.cname): constr_impl :=
+    fun exs =>
+      p <- gensym tvalp ;;
+      ret (Ssequence
+             (Scall (Some p) (Evar _malloc ty_malloc)
+                    [Esizeof (Tarray tvalp (Z.of_nat (S (length exs))) noattr) tulong])
+             (Ssequence
+                (Sassign (slot p 0) (c_long (Z.of_nat (tag reg t c))))
+                (store_fields p 0 exs)),
+           Etempvar p tvalp).
+
 
   Lemma uci_correct:
     forall t c exs g s re g',
@@ -998,7 +1259,7 @@ Section Default.
     { rewrite UEI. unfold uei. eexists. reflexivity. }
     assert (Hev: eval_expr ge empty_env ple m psc x)
       by (apply eval_Etempvar; apply PTree.gss).
-    pose proof (LowerClightCorrect.val_rel_hit reg ge uei_top inv_top m t c vs x GREL
+    pose proof (LowerClightCorrect.val_rel_hit reg fenv ge uei_top uai inv_top m t c vs x GREL
                   m (mem_incr_refl m)) as HIT.
     destruct (HIT G psc plbrs [] [] pb Sskip peb Sskip pbad pg psbody
                 (Etempvar (Pos.succ (Pos.succ G)) tvalp) _ ple Hmon Hev eq_refl (Forall_nil _)
@@ -1104,9 +1365,15 @@ Section Default.
     forall t c ats, S.has_constructor reg t c ats ->
       (Z.of_nat (Datatypes.length ats) <= Int.max_signed)%Z.
 
+  Hypothesis funs_small:
+    forall f xs body tlab,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      (Z.of_nat (Datatypes.length xs) + 1 <= Int.max_signed)%Z.
+
   Variable custom_funs: list (S.var * custom_impl).
 
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
+  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
 
   Hypothesis uei_top_boxed: forall t, uei_top t = uei t.
   Hypothesis inv_top_boxed: forall m v x, boxed_inv m v x -> inv_top m v x.
@@ -1164,6 +1431,12 @@ Section Default.
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       n = Datatypes.length xs.
 
+  Hypothesis fenv_symbol:
+    forall f fid n xs body tlab,
+      fenv f = Some (fid, n) ->
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      exists bf, Genv.find_symbol ge fid = Some bf.
+
   Hypothesis fun_compiled:
     forall f fid n xs body tlab,
       fenv f = Some (fid, n) ->
@@ -1181,7 +1454,7 @@ Section Default.
         list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
         fn_body fn = Ssequence s (Sreturn (Some e)) /\
         mon_ok (bind_params xs g0) (params, rho) g1 /\
-        mon_ok (lower_exp fenv (LowerClight.prog_max_arity Phi) uci uei_top rho body g1) (s, e) g2 /\
+        mon_ok (lower_exp fenv uci uei_top uti uai rho body g1) (s, e) g2 /\
         typeof e = tvalp.
 
   Hypothesis forward_sim_funcall_custom:
@@ -1190,7 +1463,7 @@ Section Default.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel m) vs vals ->
       exists m' vres,
@@ -1201,9 +1474,166 @@ Section Default.
     forall f xs body tlab,
       S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
+  Lemma uti_correct':
+    forall f exs g s te g',
+      mon_ok (uti f exs g) (s, te) g' ->
+      (Z.of_nat (Datatypes.length exs) + 1 <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2 m2, le_incr (gen_next g) le le2 ->
+                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (grel m) vs xs ->
+        forall params body tlab,
+          S.lookup_fun Phi f = Some (params, body, tlab) ->
+          (Datatypes.length vs <= Datatypes.length params)%nat ->
+          Forall (S.wf_value reg) vs ->
+          alloc_ok_thunk f vs ->
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+            mem_incr m m' /\
+            eval_expr ge empty_env le' m' te x /\
+            grel m' (S.VThunk f vs) x /\
+            Ple (gen_next g) (gen_next g') /\
+            le_incr (gen_next g) le le' /\
+            (exists ri, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+  Proof.
+    intros f exs g s te g' Hmon Hsmall le m vs xs Hflds Hvr params body tlab
+      Hlk Hlenvs Hwf _.
+    assert (Hcast: Forall (fun x => val_casted x tvalp) xs).
+    { clear -Hvr. induction Hvr; constructor; auto.
+      eapply LowerClightCorrect.val_rel_casted; eassumption. }
+    assert (Hlenx: Datatypes.length xs = Datatypes.length vs)
+      by (symmetry; eapply Forall2_length; exact Hvr).
+    assert (Hlene: Datatypes.length exs = Datatypes.length xs)
+      by (eapply Forall2_length; exact Hflds).
+    pose proof Int.min_signed_neg as Hmsn.
+    assert (HMu: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
+    assert (HIs: Int.max_signed = 2147483647%Z) by reflexivity.
+    assert (Hsz: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
+    assert (Hal: align_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
+    unfold uti in Hmon.
+    destruct (fenv f) as [[fid n]|] eqn:Ef; [|destruct Hmon as [i Hi]; discriminate Hi].
+    destruct (fenv_symbol _ _ _ _ _ _ Ef Hlk) as [bf Hsymf].
+    assert (Hnmax: (n <= prog_max_arity Phi)%nat).
+    { rewrite (fenv_arity _ _ _ _ _ _ Ef Hlk). eapply lookup_fun_max_arity; exact Hlk. }
+    assert (Hnb: (Z.of_nat n + 1 <= Int.max_signed)%Z).
+    { rewrite (fenv_arity _ _ _ _ _ _ Ef Hlk). eapply funs_small; exact Hlk. }
+    monadInv Hmon. monadInv EQ. monadInv Hmon.
+    set (p0 := gen_next g) in *.
+    assert (Hp0eq: p0 = gen_next g) by reflexivity.
+    destruct (exec_malloc le m p0 (Tarray tvalp (2 + Z.of_nat (Datatypes.length exs)) noattr))
+      as (b & m1 & Hexecmal & Hincr1 & Hbfresh & Hperm0).
+    set (le1 := PTree.set p0 (Vptr b Ptrofs.zero) le) in *.
+    assert (Hp0le1: le1 ! p0 = Some (Vptr b Ptrofs.zero)) by (apply PTree.gss).
+    assert (Hszt: sizeof ge (Tarray tvalp (2 + Z.of_nat (Datatypes.length exs)) noattr)
+                   = (8 * (2 + Z.of_nat (Datatypes.length exs)))%Z).
+    { change (sizeof ge tvalp * Z.max 0 (2 + Z.of_nat (Datatypes.length exs))
+              = 8 * (2 + Z.of_nat (Datatypes.length exs)))%Z.
+      rewrite sizeof_tvalp, Z.max_r by lia. reflexivity. }
+    rewrite Hszt, (Ptrofs.unsigned_repr (8 * (2 + Z.of_nat (Datatypes.length exs))))
+      in Hperm0 by lia.
+    assert (Hva0: Mem.valid_access m1 Mptr b 0 Writable).
+    { split.
+      - intros ofs Hofs. eapply Mem.perm_implies; [apply Hperm0|constructor].
+        rewrite Hsz in Hofs. lia.
+      - rewrite Hal. apply Z.divide_0_r. }
+    destruct (Mem.valid_access_store m1 Mptr b 0 (Vptr bf Ptrofs.zero) Hva0) as [m2 Hstfp].
+    assert (Hincr2: mem_incr m m2)
+      by (eapply mem_incr_store_fresh; [exact Hincr1|exact Hbfresh|exact Hstfp]).
+    assert (Hexecfp: Clight2.exec_stmt ge empty_env le1 m1
+                       (Sassign (slot p0 0) (Evar fid (ty_fn_n n))) E0 le1 m2 Out_normal).
+    { eapply exec_Sassign.
+      - pose proof (slot_addr p0 b Ptrofs.zero 0 le1 m1 Hp0le1 ltac:(simpl; lia)) as Hlv0.
+        rewrite Ptrofs.add_zero_l in Hlv0.
+        replace (8 * Z.of_nat 0)%Z with 0%Z in Hlv0 by lia. exact Hlv0.
+      - eapply eval_Elvalue;
+          [ apply eval_Evar_global; [apply PTree.gempty | exact Hsymf]
+          | apply deref_loc_reference; reflexivity ].
+      - reflexivity.
+      - eapply assign_loc_value; [reflexivity|].
+        unfold Mem.storev. rewrite (Ptrofs.unsigned_repr 0) by lia. exact Hstfp. }
+    assert (Hva1: Mem.valid_access m2 Mptr b 8 Writable).
+    { split.
+      - intros ofs Hofs. eapply Mem.perm_store_1; [exact Hstfp|].
+        eapply Mem.perm_implies; [apply Hperm0|constructor].
+        rewrite Hsz in Hofs. lia.
+      - rewrite Hal. exists 1%Z. lia. }
+    destruct (Mem.valid_access_store m2 Mptr b 8
+                (Vlong (Int64.repr (Z.of_nat (Datatypes.length exs)))) Hva1) as [m3 Hstcnt].
+    assert (Hincr3: mem_incr m m3)
+      by (eapply mem_incr_store_fresh; [exact Hincr2|exact Hbfresh|exact Hstcnt]).
+    assert (Hexeccnt: Clight2.exec_stmt ge empty_env le1 m2
+                        (Sassign (slot p0 1) (c_int (Z.of_nat (Datatypes.length exs))))
+                        E0 le1 m3 Out_normal).
+    { eapply exec_Sassign.
+      - pose proof (slot_addr p0 b Ptrofs.zero 1 le1 m2 Hp0le1 ltac:(simpl; lia)) as Hlv1.
+        rewrite Ptrofs.add_zero_l in Hlv1.
+        replace (8 * Z.of_nat 1)%Z with 8%Z in Hlv1 by lia. exact Hlv1.
+      - apply eval_Econst_int.
+      - assert (Hsg: Int.signed (Int.repr (Z.of_nat (Datatypes.length exs)))
+                     = Z.of_nat (Datatypes.length exs))
+          by (apply Int.signed_repr; lia).
+        unfold sem_cast. simpl. rewrite Hptr64. simpl.
+        unfold cast_int_long. rewrite Hsg. reflexivity.
+      - eapply assign_loc_value; [reflexivity|].
+        unfold Mem.storev. rewrite (Ptrofs.unsigned_repr 8) by lia. exact Hstcnt. }
+    assert (Hflds1: Forall2 (fun e x => typeof e = tvalp /\
+                       forall m2', mem_incr m m2' -> eval_expr ge empty_env le1 m2' e x) exs xs).
+    { eapply Forall2_impl; [|exact Hflds].
+      intros e0 x0 [Hty Hev]. split; [exact Hty|]. intros m2' Hi.
+      apply Hev; [|exact Hi]. intros j Hj. unfold le1.
+      rewrite PTree.gso; [reflexivity|].
+      intro Hc. subst j. rewrite Hp0eq in Hj. unfold Plt in Hj. lia. }
+    assert (Hpermsf: Mem.range_perm m3 b (foff 1) (foff (1 + Datatypes.length exs)) Cur Writable).
+    { intros ofs Hofs. eapply Mem.perm_store_1; [exact Hstcnt|].
+      eapply Mem.perm_store_1; [exact Hstfp|].
+      eapply Mem.perm_implies; [apply Hperm0|constructor].
+      unfold foff in Hofs. lia. }
+    destruct (store_fields_correct exs xs p0 b le1 m Hp0le1 Hbfresh Hflds1 Hcast 1 m3 Hincr3
+                ltac:(simpl; lia) Hpermsf)
+      as (m' & Hexecsf & Hincr' & Hvf & Hpres).
+    assert (Hldfp: Mem.load Mptr m' b 0 = Some (Vptr bf Ptrofs.zero)).
+    { apply Hpres; [unfold foff; rewrite Hsz; lia|].
+      erewrite Mem.load_store_other; [| exact Hstcnt | right; left; rewrite Hsz; lia].
+      rewrite (Mem.load_store_same _ _ _ _ _ _ Hstfp).
+      unfold Mptr; rewrite Hptr64; simpl; rewrite Hptr64; reflexivity. }
+    assert (Hldcnt: Mem.load Mptr m' b 8
+                    = Some (Vlong (Int64.repr (Z.of_nat (Datatypes.length vs))))).
+    { rewrite <- Hlenx, <- Hlene.
+      apply Hpres; [unfold foff; rewrite Hsz; lia|].
+      rewrite (Mem.load_store_same _ _ _ _ _ _ Hstcnt).
+      unfold Mptr; rewrite Hptr64; reflexivity. }
+    exists le1, m', (Vptr b Ptrofs.zero).
+    split.
+    { eapply exec_Sseq_E0; [exact Hexecmal|].
+      eapply exec_Sseq_E0; [exact Hexecfp|].
+      eapply exec_Sseq_E0; [exact Hexeccnt|]. exact Hexecsf. }
+    split; [exact Hincr'|].
+    split; [apply eval_Etempvar; exact Hp0le1|].
+    split.
+    { apply LowerClightCorrect.vr_thunk; [apply val_casted_ptr_ptr|].
+      intros m'' Hincr''.
+      eapply thunk_apply_hit with (fid := fid) (bf := bf) (xs := xs);
+        [ exact Ef
+        | exact Hsymf
+        | lia
+        | lia
+        | apply Hincr''; exact Hldfp
+        | apply Hincr''; exact Hldcnt
+        | eapply mfields_incr; [exact Hvf | exact Hincr'']
+        | eapply Forall2_impl; [|exact Hvr];
+          intros ?? Hr; eapply LowerClightCorrect.val_rel_incr;
+          [exact Hr | eapply mem_incr_trans; [exact Hincr' | exact Hincr'']] ]. }
+    split; [apply Ple_succ|].
+    split.
+    { intros j Hj. unfold le1. rewrite PTree.gso; [reflexivity|].
+      intro Hc. subst j. rewrite Hp0eq in Hj. unfold Plt in Hj. lia. }
+    exists p0. split; [reflexivity | apply Plt_succ].
+  Qed.
+
   Definition forward_sim_default :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok uci uei_top inv_top
-      custom_funs constrs_small uci_correct' uei_res_shape'
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk uci uei_top uti uai inv_top
+      custom_funs constrs_small uci_correct' funs_small uti_correct' uei_res_shape' uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
 End Default.

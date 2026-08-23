@@ -86,7 +86,15 @@ Inductive exp_wf (reg: S.type_registry): S.exp -> Prop :=
     (forall c, S.find_branch branches c = None ->
           Forall (fun br => tag reg t (S.branch_cname br) <> tag reg t c) branches) ->
     Forall (fun br => Z.of_nat (Datatypes.length (S.branch_binders br)) <= Int.max_signed) branches ->
-    exp_wf reg (S.Elim t scrut branches default).
+    exp_wf reg (S.Elim t scrut branches default)
+| wf_thunk: forall f args,
+    Forall (exp_wf reg) args ->
+    exp_wf reg (S.Thunk f args)
+| wf_apply: forall e args,
+    exp_wf reg e ->
+    Forall (exp_wf reg) args ->
+    exp_wf reg (S.Apply e args)
+.
 
 Ltac inv_wf :=
   match goal with
@@ -143,9 +151,12 @@ Section Correctness.
   Definition max_arity: nat := prog_max_arity Phi.
   Variable ge: genv.
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
+  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
 
   Variable uci: S.typename -> S.cname -> constr_impl.
   Variable uei: S.typename -> elim_impl.
+  Variable uti: thunk_impl.
+  Variable uai: apply_impl.
   Variable inv: mem -> S.value -> val -> Prop.
   Variable custom_funs: list (S.var * custom_impl).
 
@@ -305,6 +316,48 @@ Section Correctness.
                   eval_expr ge empty_env le'' m' res_e x' /\
                   le_incr nbody le le'').
 
+  Lemma exec_Sseq_E0:
+    forall e le m s1 le1 m1 s2 le2 m2 out,
+      Clight2.exec_stmt ge e le m s1 E0 le1 m1 Out_normal ->
+      Clight2.exec_stmt ge e le1 m1 s2 E0 le2 m2 out ->
+      Clight2.exec_stmt ge e le m (Ssequence s1 s2) E0 le2 m2 out.
+  Proof.
+    intros.
+    replace E0 with (E0 ** E0) by reflexivity.
+    eauto with lower_clight.
+  Qed.
+  Hint Resolve exec_Sseq_E0: lower_clight.
+
+  Variant has_call: ident -> type -> list val -> mem ->
+                    mem -> val -> Prop :=
+    | has_call_cons: forall id b fd ty args m m' res,
+        Genv.find_symbol ge id = Some b ->
+        Genv.find_funct_ptr ge b = Some fd ->
+        type_of_fundef fd = ty ->
+        Clight2.eval_funcall ge m fd args E0 m' res ->
+        has_call id ty args m m' res.
+
+  Definition apply_hit (f: S.var) (j: nat) (m: mem) (x: val)
+    (P: list val -> Prop): Prop :=
+    exists fid nf,
+      fenv f = Some (fid, nf) /\
+      forall k_e exs argvals g sp pe g' le,
+        mon_ok (uai k_e exs g) (sp, pe) g' ->
+        eval_expr ge empty_env le m k_e x ->
+        Forall2 (fun e w => eval_expr ge empty_env le m e w) exs argvals ->
+        Forall (fun e => exists i, e = Etempvar i tvalp /\ Plt i (gen_next g)) exs ->
+        Forall (fun w => val_casted w tvalp) argvals ->
+        (j + Datatypes.length exs)%nat = nf ->
+        exists ws,
+          P ws /\
+          Datatypes.length ws = j /\
+          (forall m' vres,
+              has_call fid (ty_fn_n nf) (ws ++ argvals) m m' vres ->
+              exists le'',
+                Clight2.exec_stmt ge empty_env le m sp E0 le'' m' Out_normal /\
+                eval_expr ge empty_env le'' m' pe vres /\
+                le_incr (gen_next g) le le'').
+
   (* The value relation for the correctness theorem *)
   Inductive val_rel: mem -> S.value -> val -> Prop :=
   | vr_constr: forall m t c vs x,
@@ -319,7 +372,12 @@ Section Correctness.
             (Forall2 (val_rel m') vs)) ->
       (forall m', mem_incr m m' ->
                   elim_miss t c m' x) ->
-      val_rel m (S.VConstr t c vs) x.
+      val_rel m (S.VConstr t c vs) x
+  | vr_thunk: forall m f vs x,
+      val_casted x tvalp ->
+      (forall m', mem_incr m m' ->
+                  apply_hit f (Datatypes.length vs) m' x (Forall2 (val_rel m') vs)) ->
+      val_rel m (S.VThunk f vs) x.
 
   Lemma val_rel_incr: forall m v x,
       val_rel m v x ->
@@ -327,7 +385,7 @@ Section Correctness.
         mem_incr m m' ->
         val_rel m' v x.
   Proof.
-    intros * H. inv H. intros; constructor; eauto using mem_incr_trans.
+    intros * H. inv H; intros; constructor; eauto using mem_incr_trans.
   Qed.
   Hint Resolve val_rel_incr: lower_clight.
 
@@ -338,8 +396,8 @@ Section Correctness.
   Qed.
   Hint Resolve val_rel_casted: lower_clight.
 
-  Lemma val_rel_open: forall m v x,
-      val_rel m v x -> inv m v x.
+  Lemma val_rel_open: forall m t c vs x,
+      val_rel m (S.VConstr t c vs) x -> inv m (S.VConstr t c vs) x.
   Proof.
     intros * H; inv H; auto using mem_incr_refl.
   Qed.
@@ -366,6 +424,14 @@ Section Correctness.
       forall m', mem_incr m m' -> elim_miss t c m' x.
   Proof.
     eapply val_rel_inv; eauto.
+  Qed.
+
+  Lemma val_rel_apply: forall m f vs x,
+      val_rel m (S.VThunk f vs) x ->
+      forall m', mem_incr m m' ->
+            apply_hit f (Datatypes.length vs) m' x (Forall2 (val_rel m') vs).
+  Proof.
+    intros * H; inv H; auto.
   Qed.
 
   (* Environments are related when their content is pointwise related. *)
@@ -405,6 +471,36 @@ Section Correctness.
               le_incr (gen_next g) le le' /\
               (exists ri: ident, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
 
+  Hypothesis funs_small:
+    forall f xs body tlab,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      (Z.of_nat (Datatypes.length xs) + 1 <= Int.max_signed)%Z.
+
+  Hypothesis uti_correct:
+    forall f exs g s te g',
+      mon_ok (uti f exs g) (s, te) g' ->
+      (Z.of_nat (Datatypes.length exs) + 1 <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x =>
+                   typeof e = tvalp /\
+                     forall le2 m2, le_incr (gen_next g) le le2 ->
+                                    mem_incr m m2 ->
+                                    eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (val_rel m) vs xs ->
+        forall params body tlab,
+          S.lookup_fun Phi f = Some (params, body, tlab) ->
+          (Datatypes.length vs <= Datatypes.length params)%nat ->
+          Forall (S.wf_value reg) vs ->
+          alloc_ok_thunk f vs ->
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+              mem_incr m m' /\
+              eval_expr ge empty_env le' m' te x /\
+              val_rel m' (S.VThunk f vs) x /\
+              Ple (gen_next g) (gen_next g') /\
+              le_incr (gen_next g) le le' /\
+              (exists ri: ident, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+
   (* We also require the custom eliminators to store their results
      in a temporary variable [ri] that won't be overwritten later. *)
   Hypothesis uei_res_shape:
@@ -412,13 +508,18 @@ Section Correctness.
       mon_ok (uei t scrut_e lbrs def g) (sbody, res_e) g' ->
       exists ri, res_e = Etempvar ri tvalp /\ Plt ri (gen_next g').
 
+  Hypothesis uai_res_shape:
+    forall k_e exs g sp pe g',
+      mon_ok (uai k_e exs g) (sp, pe) g' ->
+      exists ri, pe = Etempvar ri tvalp /\ Plt ri (gen_next g').
+
   (* The simulation theorem we prove for the compilation of
      a single expression. *)
   Definition sim (sigma: S.env) (e: S.exp) (v: S.value): Prop :=
     forall rho le m s re g g',
       env_rel rho sigma le m ->
       venv_below rho (gen_next g) ->
-      mon_ok (lower_exp fenv max_arity uci uei rho e g) (s, re) g' ->
+      mon_ok (lower_exp fenv uci uei uti uai rho e g) (s, re) g' ->
       exists le' m' vx,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -431,7 +532,7 @@ Section Correctness.
 
   Lemma forward_sim_Var:
     forall sigma x v,
-      S.eval reg alloc_ok Phi sigma (S.Var x) v ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi sigma (S.Var x) v ->
       sim sigma (S.Var x) v.
   Proof.
     intros * EVAL rho le m s re g g' ENV BELOW LOW.
@@ -443,17 +544,6 @@ Section Correctness.
   Qed.
   Hint Resolve forward_sim_Var: lower_clight.
 
-  Lemma exec_Sseq_E0:
-    forall e le m s1 le1 m1 s2 le2 m2 out,
-      Clight2.exec_stmt ge e le m s1 E0 le1 m1 Out_normal ->
-      Clight2.exec_stmt ge e le1 m1 s2 E0 le2 m2 out ->
-      Clight2.exec_stmt ge e le m (Ssequence s1 s2) E0 le2 m2 out.
-  Proof.
-    intros.
-    replace E0 with (E0 ** E0) by reflexivity.
-    eauto with lower_clight.
-  Qed.
-  Hint Resolve exec_Sseq_E0: lower_clight.
   
   Lemma env_rel_preserved:
     forall rho p sigma le1 le2 m1 m2,
@@ -523,15 +613,6 @@ Section Correctness.
       eauto using mem_incr_trans with lower_clight.
   Qed.
   Hint Resolve forward_sim_Let: lower_clight.
-
-  Variant has_call: ident -> type -> list val -> mem ->
-                    mem -> val -> Prop :=
-    | has_call_cons: forall id b fd ty args m m' res,
-        Genv.find_symbol ge id = Some b ->
-        Genv.find_funct_ptr ge b = Some fd ->
-        type_of_fundef fd = ty ->
-        Clight2.eval_funcall ge m fd args E0 m' res ->
-        has_call id ty args m m' res.
 
   Lemma call_bridge:
     forall fid tyargs tyres cc argexprs argvals le m r m' res,
@@ -645,7 +726,7 @@ Section Correctness.
           list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
           fn_body fn = Ssequence s (Sreturn (Some e)) /\
           mon_ok (bind_params xs g0) (params, rho) g1 /\
-          mon_ok (lower_exp fenv max_arity uci uei rho body g1) (s, e) g2 /\
+          mon_ok (lower_exp fenv uci uei uti uai rho body g1) (s, e) g2 /\
           typeof e = tvalp.
 
   Lemma lookup_venv_in: forall rho y i,
@@ -753,7 +834,7 @@ Section Correctness.
 
   Definition lower_args_tl (rho: venv) (es: list S.exp):
     mon (statement * list expr) :=
-    lower_args (lower_exp fenv max_arity uci uei) rho es.
+    lower_args (lower_exp fenv uci uei uti uai) rho es.
 
   Definition sim_args (sigma: S.env) (es: list S.exp) (vs: list S.value): Prop :=
     forall rho le m sa exs g g',
@@ -822,7 +903,7 @@ Section Correctness.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (val_rel m) vs vals ->
       exists m' vres,
@@ -834,7 +915,7 @@ Section Correctness.
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       sim_args sigma args vs ->
       sim sigma (S.Call f args) v.
@@ -898,9 +979,85 @@ Section Correctness.
   Qed.
   Hint Resolve forward_sim_Call: lower_clight.
 
+  Lemma funcall_any:
+    forall f xs body tlab vs v m vals fid n,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      Datatypes.length xs = Datatypes.length vs ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi
+        (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      sim (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      Forall (S.wf_value reg) vs ->
+      Forall2 (val_rel m) vs vals ->
+      fenv f = Some (fid, n) ->
+      exists m' vres,
+        has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
+          mem_incr m m' /\ val_rel m' v vres.
+  Proof.
+    intros f xs body tlab vs v m vals fid n Hlk Hlen Heval IH Hwf Hvr Ef.
+    destruct (find (fun '(id, _) => String.eqb id f) custom_funs) as [[f' fd]|] eqn:Ec.
+    - apply find_some in Ec as Ec'; destruct Ec' as [_ Ec'].
+      apply String.eqb_eq in Ec'; subst f'.
+      eapply forward_sim_funcall_custom; eauto.
+    - eapply forward_sim_funcall; eauto.
+  Qed.
+
+  Lemma forward_sim_Apply:
+    forall sigma e_k args f vsc vsa params body tlab v,
+      sim sigma e_k (S.VThunk f vsc) ->
+      sim_args sigma args vsa ->
+      S.lookup_fun Phi f = Some (params, body, tlab) ->
+      Datatypes.length params = (Datatypes.length vsc + Datatypes.length vsa)%nat ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi
+        (S.extend_env_list S.ENil (map fst params) (vsc ++ vsa)) body v ->
+      sim (S.extend_env_list S.ENil (map fst params) (vsc ++ vsa)) body v ->
+      Forall (S.wf_value reg) (vsc ++ vsa) ->
+      sim sigma (S.Apply e_k args) v.
+  Proof.
+    intros sigma e_k args f vsc vsa params body tlab v IHk SA Hlk Hlen Heval IHbody Hwf
+      rho le m s re g g' Henv Hbelow Hlow.
+    simpl in Hlow.
+    monadInv Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow.
+    rename a into sf; rename b into k_e; rename EQ into Ek.
+    rename a0 into sa; rename b0 into exs; rename EQ0 into Eargs.
+    rename a1 into sp; rename EQ1 into Euai.
+    destruct (IHk rho le m sf k_e g g0 Henv Hbelow Ek)
+      as (le1 & m1 & xk & Hexec1 & Hincr1 & Hevk & Hvrk & Henv1 & Hple1 & Hframe1 & Hres1).
+    assert (Hbelow1: venv_below rho (gen_next g0))
+      by (intros y i Hy; pose proof (Hbelow y i Hy); solve_ple_plt).
+    destruct (SA rho le1 m1 sa exs g0 g1 Henv1 Hbelow1 Eargs)
+      as (le2 & m2 & argvals & Hexec2 & Hincr2 & Hevargs & Hvrargs & Henv2 & Hple2 & Hframe2 & Hexs).
+    pose proof (mon_ok_incr _ _ _ Euai) as Hple3.
+    destruct Hres1 as (rik & Hk_e & Hltk).
+    assert (Hevk2: eval_expr ge empty_env le2 m2 k_e xk).
+    { subst k_e. eapply eval_Etempvar. rewrite Hframe2 by exact Hltk.
+      eapply eval_Etempvar_inv; exact Hevk. }
+    destruct (val_rel_apply _ _ _ _ Hvrk _ Hincr2) as (fid & nf & Ef & Happ).
+    pose proof (fenv_arity _ _ _ _ _ _ Ef Hlk) as Hnf; subst nf.
+    assert (Hlenall: Datatypes.length params = Datatypes.length (vsc ++ vsa))
+      by (rewrite length_app; exact Hlen).
+    assert (Harity: (Datatypes.length vsc + Datatypes.length exs)%nat
+                    = Datatypes.length params).
+    { rewrite (Forall2_length Hevargs), <- (Forall2_length Hvrargs).
+      symmetry; exact Hlen. }
+    assert (Hcasted: Forall (fun w => val_casted w tvalp) argvals).
+    { clear -Hvrargs. induction Hvrargs; constructor; eauto using val_rel_casted. }
+    destruct (Happ k_e exs argvals g1 sp re g' le2 Euai Hevk2 Hevargs Hexs Hcasted Harity)
+      as (ws & Hws & Hlenws & Hdisch).
+    assert (Hvrall: Forall2 (val_rel m2) (vsc ++ vsa) (ws ++ argvals))
+      by (apply Forall2_app; assumption).
+    destruct (funcall_any f params body tlab (vsc ++ vsa) v m2 (ws ++ argvals) fid
+                (Datatypes.length params) Hlk Hlenall Heval IHbody Hwf Hvrall Ef)
+      as (m3 & vres & Hcall & Hincr3 & Hvrv).
+    destruct (Hdisch m3 vres Hcall) as (le3 & Hexec3 & Hevpe & Hframe3).
+    exists le3, m3, vres.
+    splits;
+      eauto using mem_incr_trans, exec_Sseq_E0, env_rel_preserved with lower_clight.
+  Qed.
+  Hint Resolve forward_sim_Apply: lower_clight.
+
   Definition lower_targs_tl (rho: venv) (es: list (S.typename * S.exp))
     : mon (statement * list expr) :=
-    lower_targs (lower_exp fenv max_arity uci uei) rho es.
+    lower_targs (lower_exp fenv uci uei uti uai) rho es.
 
   Definition sim_targs (sigma: S.env) (es: list (S.typename * S.exp)) (vs: list S.value): Prop :=
     forall rho le m sa exs g g',
@@ -995,9 +1152,34 @@ Section Correctness.
   Qed.
   Hint Resolve forward_sim_Constr: lower_clight.
 
+  Lemma forward_sim_Thunk:
+    forall sigma f args vs params body tlab,
+      sim_args sigma args vs ->
+      S.lookup_fun Phi f = Some (params, body, tlab) ->
+      (Datatypes.length vs <= Datatypes.length params)%nat ->
+      Forall (S.wf_value reg) vs ->
+      alloc_ok_thunk f vs ->
+      sim sigma (S.Thunk f args) (S.VThunk f vs).
+  Proof.
+    intros sigma f args vs params body tlab SA Hlk Hlen Hwf Halloc
+      rho le m s re g g' Henv Hbelow Hlow.
+    simpl in Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow.
+    exploit SA; eauto.
+    intros (le1 & m1 & vals & Hexec1 & Hincr1 & Hevals & Hvrs & Henv1 & Hple1 & Hframe1 & Hexs).
+    assert (Hbnd: (Z.of_nat (Datatypes.length b) + 1 <= Int.max_signed)%Z).
+    { rewrite (Forall2_length Hevals), <- (Forall2_length Hvrs).
+      pose proof (funs_small _ _ _ _ Hlk). lia. }
+    exploit uti_correct; eauto with lower_clight.
+    intros (le' & m' & x & EXEC & INCR & EXPR & VR & PLE & PLT & RI).
+    exists le', m', x.
+    splits;
+      eauto using mem_incr_trans with lower_clight.
+  Qed.
+  Hint Resolve forward_sim_Thunk: lower_clight.
+
   Definition lower_brs_tl (rho: venv) (brs: list S.branch)
     : mon (list (S.cname * list (S.var * ident) * (statement * expr))) :=
-    lower_brs (lower_exp fenv max_arity uci uei) rho brs.
+    lower_brs (lower_exp fenv uci uei uti uai) rho brs.
 
   Lemma bind_temps_struct: forall bs g binds g',
       mon_ok (bind_temps bs g) binds g' ->
@@ -1058,7 +1240,7 @@ Section Correctness.
                           (forall i, In i (map snd binds) -> Ple (gen_next g) i) /\
                           (forall i, In i (map snd binds) -> Plt i (gen_next gb)) /\
                           Ple (gen_next g) (gen_next gb) /\
-                          mon_ok (lower_exp fenv max_arity uci uei (binds ++ rho) (S.branch_body br) gb) (sb, eb) gb' /\
+                          mon_ok (lower_exp fenv uci uei uti uai (binds ++ rho) (S.branch_body br) gb) (sb, eb) gb' /\
                           Ple (gen_next gb') (gen_next g')).
   Proof.
     induction branches; unfold lower_brs_tl; simpl; intros.
@@ -1283,14 +1465,14 @@ Section Correctness.
   Hint Constructors S.wf_env: lower_clight.
   Hint Resolve S.wf_extend_env_list S.wf_app: lower_clight.
   Hint Extern 2 (S.wf_value reg _) =>
-         eapply (proj1 (S.eval_wf reg alloc_ok Phi)); eassumption : lower_clight.
+         eapply (proj1 (S.eval_wf reg alloc_ok alloc_ok_thunk Phi)); eassumption : lower_clight.
   Hint Extern 2 (Forall (S.wf_value reg) _) =>
-         eapply (proj2 (S.eval_wf reg alloc_ok Phi)); eassumption : lower_clight.
+         eapply (proj2 (S.eval_wf reg alloc_ok alloc_ok_thunk Phi)); eassumption : lower_clight.
 
   Lemma forward_sim_all:
-    (forall sigma e v, S.eval reg alloc_ok Phi sigma e v ->
+    (forall sigma e v, S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v ->
                        exp_wf reg e -> S.wf_env reg sigma -> sim sigma e v) /\
-      (forall sigma es vs, S.eval_args reg alloc_ok Phi sigma es vs ->
+      (forall sigma es vs, S.eval_args reg alloc_ok alloc_ok_thunk Phi sigma es vs ->
                            Forall (exp_wf reg) es -> S.wf_env reg sigma ->
                            Forall2 (sim sigma) es vs).
   Proof.
@@ -1300,32 +1482,41 @@ Section Correctness.
     - destruct (find (fun '(id, _) => String.eqb id f) custom_funs) as [[]|] eqn:E.
       + apply find_some in E as E'; destruct E' as [_ E']; apply String.eqb_eq in E'; subst.
         assert (Hwfvs: Forall (S.wf_value reg) vs).
-        { match goal with H: S.eval_args reg alloc_ok Phi _ _ _ |- _ =>
-                            exact (proj2 (S.eval_wf reg alloc_ok Phi) _ _ _ H ltac:(assumption)) end. }
+        { match goal with H: S.eval_args reg alloc_ok alloc_ok_thunk Phi _ _ _ |- _ =>
+                            exact (proj2 (S.eval_wf reg alloc_ok alloc_ok_thunk Phi) _ _ _ H ltac:(assumption)) end. }
         eapply forward_sim_Call_custom; eauto 10 with lower_clight.
       + eapply forward_sim_Call; eauto 10 with lower_clight.
     - eauto 10 with lower_clight.
     - match goal with
-      | H: S.eval reg alloc_ok Phi _ _ (S.VConstr _ _ _) |- _ =>
-          pose proof (proj1 (S.eval_wf reg alloc_ok Phi) _ _ _ H ltac:(assumption)) as Hwv
+      | H: S.eval reg alloc_ok alloc_ok_thunk Phi _ _ (S.VConstr _ _ _) |- _ =>
+          pose proof (proj1 (S.eval_wf reg alloc_ok alloc_ok_thunk Phi) _ _ _ H ltac:(assumption)) as Hwv
       end.
       inversion Hwv; subst.
       eauto 10 with lower_clight.
     - eauto 10 with lower_clight.
-    - eauto 10 with lower_clight.
-    - eauto 10 with lower_clight.
+    - inv H4.
+      eapply forward_sim_Thunk; eauto using forward_sim_args with lower_clight.
+    - inv H8.
+      assert (Hwfc: Forall (S.wf_value reg) vs_captured).
+      { assert (Hth: S.wf_value reg (S.VThunk f vs_captured))
+          by eauto with lower_clight.
+        inv Hth; assumption. }
+      assert (Hwfa: Forall (S.wf_value reg) vs_args) by eauto with lower_clight.
+      assert (Hwfall: Forall (S.wf_value reg) (vs_captured ++ vs_args))
+        by (apply Forall_app; split; assumption).
+      eapply forward_sim_Apply; eauto using forward_sim_args with lower_clight.
     - eauto 10 with lower_clight.
     - eauto 10 with lower_clight.
   Qed.
 
   Theorem forward_sim:
     forall sigma e v rho le m s re g g',
-      S.eval reg alloc_ok Phi sigma e v ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v ->
       exp_wf reg e ->
       S.wf_env reg sigma ->
       env_rel rho sigma le m ->
       venv_below rho (gen_next g) ->
-      mon_ok (lower_exp fenv max_arity uci uei rho e g) (s, re) g' ->
+      mon_ok (lower_exp fenv uci uei uti uai rho e g) (s, re) g' ->
       exists le' m' vx,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           mem_incr m m' /\
@@ -1339,3 +1530,81 @@ Section Correctness.
   Qed.
 
 End Correctness.
+
+Section HELPERS.
+
+  Variable ge: genv.
+  Hypothesis Hptr64: Archi.ptr64 = true.
+
+  Lemma mem_incr_alloc:
+    forall m lo hi m' b, Mem.alloc m lo hi = (m', b) -> mem_incr m m'.
+  Proof.
+    unfold mem_incr. intros m lo hi m' b Ha chunk b0 ofs v Hl.
+    eapply Mem.load_alloc_other; eauto.
+  Qed.
+
+  Lemma mem_incr_store_fresh:
+    forall chunk m1 b ofs v m2 m,
+      mem_incr m m1 -> Ple (Mem.nextblock m) b ->
+      Mem.store chunk m1 b ofs v = Some m2 -> mem_incr m m2.
+  Proof.
+    unfold mem_incr.
+    intros chunk m1 b ofs v m2 m Hincr Hge Hstore chunk0 b0 ofs0 v0 Hl.
+    assert (Hvb: Mem.valid_block m b0).
+    { eapply Mem.valid_access_valid_block.
+      eapply Mem.valid_access_implies; [ eapply Mem.load_valid_access; exact Hl | constructor ]. }
+    erewrite Mem.load_store_other; [ apply Hincr; exact Hl | exact Hstore | ].
+    left. unfold Mem.valid_block, Plt, Ple in *. lia.
+  Qed.
+
+  Lemma load_result_tvalp: forall x,
+    val_casted x tvalp -> Val.load_result Mptr x = x.
+  Proof.
+    intros x Hc. unfold Mptr; rewrite Hptr64.
+    inversion Hc; subst.
+    - simpl. rewrite Hptr64; reflexivity.
+    - congruence.
+    - reflexivity.
+  Qed.
+
+  Lemma sizeof_tvalp: sizeof ge tvalp = 8%Z.
+  Proof. unfold tvalp, sizeof. rewrite Hptr64. reflexivity. Qed.
+
+  Lemma slot_sem: forall (m: mem) b ofs i,
+      (Z.of_nat i <= Int.max_signed)%Z ->
+      sem_binary_operation ge Oadd (Vptr b ofs) (Tpointer tvalp noattr)
+        (Vint (Int.repr (Z.of_nat i))) tint m
+      = Some (Vptr b (Ptrofs.add ofs (Ptrofs.repr (8 * Z.of_nat i)))).
+  Proof.
+    intros m b ofs i Hi.
+    assert (HMu: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
+    assert (HIs: Int.max_signed = 2147483647%Z) by reflexivity.
+    change (Some (Vptr b (Ptrofs.add ofs
+              (Ptrofs.mul (Ptrofs.repr (sizeof ge tvalp)) (Ptrofs.of_ints (Int.repr (Z.of_nat i))))))
+            = Some (Vptr b (Ptrofs.add ofs (Ptrofs.repr (8 * Z.of_nat i))))).
+    rewrite sizeof_tvalp.
+    unfold Ptrofs.of_ints. rewrite Int.signed_repr by (pose proof Int.min_signed_neg; lia).
+    unfold Ptrofs.mul.
+    rewrite (Ptrofs.unsigned_repr 8) by lia.
+    rewrite (Ptrofs.unsigned_repr (Z.of_nat i)) by lia.
+    reflexivity.
+  Qed.
+
+  Lemma slot_addr: forall p0 b ofs i le1 mm,
+    le1 ! p0 = Some (Vptr b ofs) ->
+    (Z.of_nat i <= Int.max_signed)%Z ->
+    eval_lvalue ge empty_env le1 mm (slot p0 i) b
+      (Ptrofs.add ofs (Ptrofs.repr (8 * Z.of_nat i))) Full.
+  Proof.
+    intros p0 b ofs i le1 mm Hp0 Hi.
+    unfold slot. apply eval_Ederef. eapply eval_Ebinop.
+    - apply eval_Etempvar. exact Hp0.
+    - apply eval_Econst_int.
+    - apply slot_sem. exact Hi.
+  Qed.
+
+  Lemma sem_cast_tulong_tvalp: forall (m: mem) n,
+      sem_cast (Vlong n) tulong tvalp m = Some (Vlong n).
+  Proof. intros m n. unfold sem_cast. simpl. rewrite Hptr64. reflexivity. Qed.
+
+End HELPERS.

@@ -99,6 +99,7 @@ Fixpoint find_branch (branches: list branch) (c: cname): option branch :=
 Section EvalReg.
   Variable reg: type_registry.
   Variable alloc_ok: typename -> cname -> list value -> Prop.
+  Variable alloc_ok_thunk: var -> list value -> Prop.
 
   Inductive eval (Φ: fundefs): env -> exp -> value -> Prop :=
   | eval_var: forall σ x v,
@@ -132,8 +133,11 @@ Section EvalReg.
       find_branch branches c = None ->
       eval Φ σ default v ->
       eval Φ σ (Elim t scrut branches default) v
-  | eval_thunk: forall σ f args vs,
+  | eval_thunk: forall σ f args vs params body tlab,
       eval_args Φ σ args vs ->
+      lookup_fun Φ f = Some (params, body, tlab) ->
+      length vs <= length params ->
+      alloc_ok_thunk f vs ->
       eval Φ σ (Thunk f args) (VThunk f vs)
   | eval_apply: forall σ e_k args f vs_captured vs_args params body tlab v,
       eval Φ σ e_k (VThunk f vs_captured) ->

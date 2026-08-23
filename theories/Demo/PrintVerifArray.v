@@ -9,6 +9,7 @@ From Compiler Require LowerClightArray.
 
 Section ArrRel.
   Variable rge: genv.
+  Variable fenv: S.var -> option (ident * nat).
   Hypothesis Hptr64: Archi.ptr64 = true.
   Hypothesis malloc_link:
     exists b, Genv.find_symbol rge _malloc = Some b /\
@@ -40,8 +41,8 @@ Section ArrRel.
       inner_inv m (S.VConstr t c vs) x ->
       inv_top m (S.VConstr t c vs) x.
 
-  Notation acval_rel := (LowerClightCorrect.val_rel SP.reg rge uei_top inv_top).
-  Notation caelems := (LowerClightArray.caelems SP.reg rge uei_top inv_top).
+  Notation acval_rel := (LowerClightCorrect.val_rel SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top).
+  Notation caelems := (LowerClightArray.caelems SP.reg fenv rge uei_top inv_top (LowerClightDefault.uai SP.program)).
 
 Lemma int_add_repr: forall a b, Int.add (Int.repr a) (Int.repr b) = Int.repr (a + b).
 Proof.
@@ -149,7 +150,7 @@ Lemma arel_char_headval: forall m a x,
 Proof.
   intros m a x H. destruct a as [a0 a1 a2 a3 a4 a5 a6 a7]. cbn [c2v] in H.
   exact (proj1 (inv_top_char m "MkChar" _ x)
-           (LowerClightCorrect.val_rel_open SP.reg rge uei_top inv_top m _ x H)).
+           (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top m _ _ _ x H)).
 Qed.
 
 Lemma list_elems_l2v: forall xs,
@@ -168,8 +169,9 @@ Lemma acval_rel_caelems: forall m xs x,
     caelems m b q (map c2v xs) ys.
 Proof.
   intros m xs x H.
-  assert (Hla: LowerClightArray.list_at SP.reg rge uei_top inv_top m (l2v xs) x)
-    by (eapply (LowerClightArray.grel_list_inv SP.reg (fun _ => None) rge Hptr64 elt);
+  assert (Hla: LowerClightArray.list_at SP.reg fenv rge uei_top inv_top (LowerClightDefault.uai SP.program) m (l2v xs) x)
+    by (eapply (LowerClightArray.grel_list_inv SP.reg fenv rge Hptr64 elt)
+              with (uai := LowerClightDefault.uai SP.program);
         eauto using list_elems_l2v).
   destruct Hla as (b & q & es & ys & Hle & Hx & Hq0 & Hfit & Hae).
   rewrite (list_elems_l2v xs) in Hle. injection Hle as Hle. subst es.

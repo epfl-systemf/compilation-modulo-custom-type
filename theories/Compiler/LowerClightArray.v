@@ -146,6 +146,13 @@ Section ArrayBackend.
   Variable Phi: S.fundefs.
   Variable ge: genv.
   Hypothesis Hptr64: Archi.ptr64 = true.
+
+  Notation load_result_tvalp := (LowerClightCorrect.load_result_tvalp Hptr64).
+  Notation sizeof_tvalp := (LowerClightCorrect.sizeof_tvalp ge Hptr64).
+  Notation slot_sem := (LowerClightCorrect.slot_sem ge Hptr64).
+  Notation slot_addr := (LowerClightCorrect.slot_addr ge Hptr64).
+  Notation sem_cast_tulong_tvalp := (LowerClightCorrect.sem_cast_tulong_tvalp Hptr64).
+  Notation store_fields_correct := (LowerClightDefault.store_fields_correct ge Hptr64).
   Hypothesis malloc_link:
     exists b, Genv.find_symbol ge _malloc = Some b /\
       Genv.find_funct ge (Vptr b Ptrofs.zero)
@@ -216,7 +223,10 @@ Section ArrayBackend.
       inner_inv m (S.VConstr t c vs) x ->
       inv_top m (S.VConstr t c vs) x.
 
-  Notation grel := (LowerClightCorrect.val_rel reg ge uei_top inv_top).
+  Variable uti: thunk_impl.
+  Variable uai: apply_impl.
+
+  Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai inv_top).
 
   Inductive caelems (m: mem) (b: block): Z -> list S.value -> list val -> Prop :=
   | cae_nil: forall q,
@@ -301,8 +311,8 @@ Section ArrayBackend.
       + reflexivity.
       + eapply eval_funcall_external. rewrite <- HVp.
         eapply extcall_malloc_sem_intro; [exact Halloc | exact Hstore].
-    - apply (LowerClightDefault.mem_incr_store_fresh Mptr m1 b (- size_chunk Mptr) (Vptrofs sz) m2 m).
-      + eapply LowerClightDefault.mem_incr_alloc; exact Halloc.
+    - apply (LowerClightCorrect.mem_incr_store_fresh Mptr m1 b (- size_chunk Mptr) (Vptrofs sz) m2 m).
+      + eapply LowerClightCorrect.mem_incr_alloc; exact Halloc.
       + rewrite Hbr; apply Ple_refl.
       + exact Hstore.
     - rewrite Hbr; apply Ple_refl.
@@ -1317,7 +1327,7 @@ Section ArrayBackend.
     { rewrite uei_top_list. unfold ccuei. eexists. reflexivity. }
     assert (Hev: eval_expr ge empty_env ple m psc (Vptr b (Ptrofs.repr q)))
       by (apply eval_Etempvar; apply PTree.gss).
-    pose proof (LowerClightCorrect.val_rel_hit reg ge uei_top inv_top m "List" "Cons" [h; t]
+    pose proof (LowerClightCorrect.val_rel_hit reg fenv ge uei_top uai inv_top m "List" "Cons" [h; t]
                   (Vptr b (Ptrofs.repr q)) GREL m (mem_incr_refl m)) as HIT.
     destruct (HIT 4%positive psc plbrs [] [] pbinds Sskip eb Sskip pbad pg psbody
                 (Etempvar 6%positive tvalp) _ ple Hmon Hev eq_refl (Forall_nil _)
@@ -1409,7 +1419,7 @@ Section ArrayBackend.
         [|discriminate Hbad].
       subst v.
       destruct (proj1 (inv_top_list m "Nil" [] x)
-                  (LowerClightCorrect.val_rel_open reg ge uei_top inv_top m _ x GREL))
+                  (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai inv_top m _ _ _ x GREL))
         as (b & q & es0 & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & _).
       injection Hle0 as Hle0. subst es0. subst x.
       exists b, q, (@nil S.value), (@nil val).
@@ -1426,7 +1436,7 @@ Section ArrayBackend.
         as [[_ Hbad] | (h & t & es' & Hv & Hees & Het)]; [discriminate Hbad|].
       injection Hees as Hhe Hese. subst h es'. subst v.
       destruct (proj1 (inv_top_list m "Cons" [e; t] x)
-                  (LowerClightCorrect.val_rel_open reg ge uei_top inv_top m _ x GREL))
+                  (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai inv_top m _ _ _ x GREL))
         as (b & q & es0 & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & Hwds).
       rewrite Hle in Hle0. injection Hle0 as Hle0. subst es0. subst x.
       change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
@@ -1468,6 +1478,7 @@ Section ArrayBackend.
   Qed.
 
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
+  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
   Hypothesis alloc_ok_list: forall c vs,
       alloc_ok "List" c vs -> array_alloc_ok "List" c vs.
 
@@ -1545,7 +1556,7 @@ Section ArrayBackend.
         destruct Hhe_ as [Htyhe Hhe]. destruct Hte_ as [Htyte Hte].
         inversion Htvt as [tt0 tc0 targs0 Hvht |]; subst.
         destruct (proj1 (inv_top_list m tc0 targs0 tx)
-                    (LowerClightCorrect.val_rel_open reg ge uei_top inv_top m _ tx Htvr))
+                    (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai inv_top m _ _ _ tx Htvr))
           as (bt & qt & est & Hest & _).
         pose proof (grel_list_inv est m _ tx Hest Htvr) as Htla.
         destruct (uci_cons_correct he te hv (S.VConstr "List" tc0 targs0) hx tx
@@ -1612,7 +1623,7 @@ Section ArrayBackend.
         list_disjoint (var_names (fn_params fn)) (var_names (fn_temps fn)) /\
         fn_body fn = Ssequence s (Sreturn (Some e)) /\
         mon_ok (bind_params xs g0) (params, rho) g1 /\
-        mon_ok (lower_exp fenv (LowerClight.prog_max_arity Phi) (ccuci reg inner_uci) uei_top rho body g1) (s, e) g2 /\
+        mon_ok (lower_exp fenv (ccuci reg inner_uci) uei_top uti uai rho body g1) (s, e) g2 /\
         typeof e = tvalp.
 
   Hypothesis Phi_wf:
@@ -1625,16 +1636,49 @@ Section ArrayBackend.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg alloc_ok Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel m) vs vals ->
       exists m' vres,
         has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
           mem_incr m m' /\ grel m' v vres.
 
+  Hypothesis funs_small:
+    forall f xs body tlab,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      (Z.of_nat (Datatypes.length xs) + 1 <= Int.max_signed)%Z.
+
+  Hypothesis uai_res_shape:
+    forall k_e exs g sp pe g',
+      mon_ok (uai k_e exs g) (sp, pe) g' ->
+      exists ri, pe = Etempvar ri tvalp /\ Plt ri (gen_next g').
+
+  Hypothesis uti_correct:
+    forall f exs g s te g',
+      mon_ok (uti f exs g) (s, te) g' ->
+      (Z.of_nat (Datatypes.length exs) + 1 <= Int.max_signed)%Z ->
+      forall le m vs xs,
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2 m2, le_incr (gen_next g) le le2 ->
+                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (grel m) vs xs ->
+        forall params body tlab,
+          S.lookup_fun Phi f = Some (params, body, tlab) ->
+          (Datatypes.length vs <= Datatypes.length params)%nat ->
+          Forall (S.wf_value reg) vs ->
+          alloc_ok_thunk f vs ->
+          exists le' m' x,
+            Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
+            mem_incr m m' /\
+            eval_expr ge empty_env le' m' te x /\
+            grel m' (S.VThunk f vs) x /\
+            Ple (gen_next g) (gen_next g') /\
+            le_incr (gen_next g) le le' /\
+            (exists ri, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
+
   Definition forward_sim_array :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok (ccuci reg inner_uci) uei_top inv_top
-      custom_funs constrs_small uci_correct cuei_res_shape
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk (ccuci reg inner_uci) uei_top uti uai inv_top
+      custom_funs constrs_small uci_correct funs_small uti_correct cuei_res_shape uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
 End ArrayBackend.

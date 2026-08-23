@@ -297,7 +297,6 @@ Section Lowering.
 
   Variable reg: type_registry.
   Variable fenv: var -> option (ident * nat).
-  Variable max_arity: nat.
   Variable first_temp: positive.
 
   (* Custom constructor implementation *)
@@ -307,8 +306,12 @@ Section Lowering.
                           list (cname * list (var * ident) * (statement * expr)) ->
                           (statement * expr) ->
                           mon (statement * expr).
+  Definition thunk_impl := var -> list expr -> mon (statement * expr).
+  Definition apply_impl := expr -> list expr -> mon (statement * expr).
   Variable user_constr_impl: typename -> cname -> constr_impl.
   Variable user_elim_impl: typename -> elim_impl.
+  Variable user_thunk_impl: thunk_impl.
+  Variable user_apply_impl: apply_impl.
 
   (* Custom function implementations (replacing the body without inlining) *)
   Definition custom_impl := venv -> mon (statement * expr).
@@ -412,40 +415,15 @@ Section Lowering.
         ret (ss · sbody, res_e)
 
     | Thunk f args =>
-        match fenv f with
-        | Some (fid, n) => 
-            '(sa, exs) <- lower_args lower_exp rho args ;;
-            p <- gensym tvalp ;;
-            ret (Scall (Some p) (Evar _malloc ty_malloc)
-                   [Esizeof (Tarray tvalp (2 + Z.of_nat (length exs)) noattr) tulong] ·
-                   Sassign (slot p 0) (Evar fid (ty_fn_n n)) ·
-                   Sassign (slot p 1) (c_int (Z.of_nat (length exs))) ·
-                   store_fields p 1 exs,
-                Etempvar p tvalp)
-        | None => fail (msg "lower_exp: unbound function in Thunk")
-        end
+        '(sa, exs) <- lower_args lower_exp rho args ;;
+        '(st, te) <- user_thunk_impl f exs ;;
+        ret (Ssequence sa st, te)
 
     | Apply ek args =>
         '(sf, k) <- lower_exp rho ek ;;
         '(sa, exs) <- lower_args lower_exp rho args ;;
-        kargs <- gensym tvalp ;;
-        f <- gensym tvalp ;;
-        cnt <- gensym tulong ;;
-        r <- gensym tvalp ;;
-        ret (sf ·
-               sa ·
-               Sset kargs k ·
-               Sset f (slot kargs 0) ·
-               Sset cnt (slot kargs 1) ·
-               Sswitch (Ebinop Oadd (Etempvar cnt tulong) (c_long (Z.of_nat (length args))) tulong)
-               (apply_cascade
-                  (fun n => Scall
-                           (Some r)
-                           (Etempvar f (ty_fn_n n))
-                           (slots kargs 1 (n - length exs) ++ exs) ·
-                           Sbreak)
-                  max_arity),
-            Etempvar r tvalp)
+        '(sp, pe) <- user_apply_impl k exs ;;
+        ret (Ssequence sf (Ssequence sa sp), pe)
     end.
   
   Definition run {A} (m: mon A): res (A * generator) :=
@@ -504,10 +482,10 @@ Definition prog_max_arity (Phi: fundefs): nat :=
 Definition build_program
   (fenv: var -> option (ident * nat)) (first_temp: positive)
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (uti: thunk_impl) (uai: apply_impl)
   (custom_funs: list (var * custom_impl))
   (main_id: ident) (Phi: fundefs): res Clight.program :=
-  do defs <- lower_fundefs fenv (prog_max_arity Phi)
-              first_temp uci uei custom_funs Phi;
+  do defs <- lower_fundefs fenv first_temp uci uei uti uai custom_funs Phi;
   let alldefs := malloc_def :: defs in
   Ctypes.make_program [] alldefs (map fst alldefs) main_id.
 
@@ -528,12 +506,13 @@ Fixpoint assign_funs (Phi: fundefs) (next: positive): fenv_map :=
 
 Definition build_program_auto
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
+  (uti: thunk_impl) (uai: apply_impl)
   (custom_funs: list (var * custom_impl))
   (Phi: fundefs): res Clight.program :=
   let al := assign_funs Phi prog_fun_base in
   let first_temp := Pos.add prog_fun_base (Pos.of_nat (length Phi)) in
   match lookup_fenv al "main"%string with
   | Some (main_id, _) =>
-      build_program (lookup_fenv al) first_temp uci uei custom_funs main_id Phi
+      build_program (lookup_fenv al) first_temp uci uei uti uai custom_funs main_id Phi
   | None => Error (msg "build_program_auto: missing main")
   end.

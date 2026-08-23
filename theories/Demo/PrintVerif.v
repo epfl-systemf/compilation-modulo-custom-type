@@ -124,6 +124,7 @@ From Demo Require Import SortProof.
 
 Section PrintRel.
   Variable rge: genv.
+  Variable fenv: S.var -> option (ident * nat).
   Hypothesis Hptr64_pv: Archi.ptr64 = true.
 
   Variable uei_top: S.typename -> elim_impl.
@@ -137,7 +138,7 @@ Section PrintRel.
       inv_top m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
-  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg rge uei_top inv_top).
+  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top).
 
 Lemma cons_tagval: LowerClightDefault.tagval SP.reg "List" "Cons" = Vlong (Int64.repr 4).
 Proof. vm_compute; reflexivity. Qed.
@@ -152,7 +153,7 @@ Proof.
   intros m xs x H.
   destruct xs as [|a xs']; cbn [l2v] in *;
     apply inv_top_list;
-    exact (LowerClightCorrect.val_rel_open SP.reg rge uei_top inv_top m _ x H).
+    exact (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top m _ _ _ x H).
 Qed.
 
 Lemma cval_rel_nil_inv: forall m x,
@@ -185,7 +186,7 @@ Proof.
   pose proof (list_boxed m (a :: xs') x H) as BINV.
   assert (HB: (Z.of_nat (Datatypes.length [c2v a; l2v xs']) <= Int.max_signed)%Z)
     by (simpl; lia).
-  destruct (LowerClightDefault.grel_concrete_rel SP.reg rge Hptr64_pv uei_top inv_top
+  destruct (LowerClightDefault.grel_concrete_rel SP.reg fenv SP.program rge Hptr64_pv uei_top inv_top
               m "List" "Cons" [c2v a; l2v xs'] x uei_top_list HB BINV H)
     as (lb & xs0 & Hx & Htag & Hmf & Hvs).
   inversion Hvs as [|v0 w0 vr0 wr0 Hg0 Hvs1]; subst.
@@ -215,7 +216,7 @@ Lemma cval_rel_char: forall m c vs x,
 Proof.
   intros m c vs x H.
   exact (proj1 (inv_top_char m c vs x)
-           (LowerClightCorrect.val_rel_open SP.reg rge uei_top inv_top m _ x H)).
+           (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top m _ _ _ x H)).
 Qed.
 
 Lemma eval_deref0: forall ge le m t b v,
