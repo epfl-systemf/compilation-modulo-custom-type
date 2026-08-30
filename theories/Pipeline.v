@@ -10,7 +10,7 @@ From MetaRocq.Erasure Require EAstUtils ErasureFunction ErasureCorrectness EImpl
 From MetaRocq Require Import ETransform EConstructorsAsBlocks.
 From MetaRocq.Erasure Require Import EWcbvEvalNamed.
 From MetaRocq.ErasurePlugin Require Import Erasure ErasureCorrectness.
-From Malfunction Require Import CompileCorrect SemanticsSpec FFI.
+From Malfunction Require Import CompileCorrect DefaultCorrect SemanticsSpec FFI.
 From CeresBS Require Import CeresSerialize.
 Import PCUICProgram.
 (* Import TemplateProgram (template_eta_expand).
@@ -43,7 +43,7 @@ Import Transform.Transform.
 
 Import EWcbvEval.
 
-From Malfunction Require Import Compile Serialize.
+From Malfunction Require Import Compile CompileDefault Serialize.
 
 Record malfunction_pipeline_config :=
   { erasure_config :> erasure_configuration;
@@ -412,27 +412,47 @@ Proof.
   erewrite ext; cbn; eauto. now f_equal.
 Qed.
 
-Program Definition compile_to_malfunction `{Heap}:
+Section user_backend.
+
+  Context `{Heap}.
+  Variable uci : Kernames.inductive -> list nat -> nat -> constr_impl.
+  Variable uei : Kernames.inductive -> list nat -> elim_impl.
+  Variable upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
+  Variable ucompile_value :
+    EAst.global_declarations -> EWcbvEvalNamed.value -> SemanticsSpec.value.
+
+  Hypothesis ucompile_wellformed :
+    forall Γ n s t (Σ : EAst.global_declarations),
+      (forall i args, lookup_constructor_args Σ i = Some args ->
+         blocks_until (List.length args) args < 200) ->
+      EWellformed.wellformed (switch_off_box extraction_env_flags_mlf) Σ n t ->
+      represents Γ [] s t ->
+      CompileCorrect.wellformed (map fst (compile_env uci uei upi Σ)) Γ
+        (compile Σ uci uei upi s).
+
+Program Definition compile_to_malfunction :
   Transform.t (list (Kernames.kername × EAst.global_decl)) _ _ _
     EWcbvEvalNamed.value SemanticsSpec.value
     (fun p v => ∥EWcbvEvalNamed.eval p.1 [] p.2 v∥) (fun _ _ => True) :=
   {| name := "compile to Malfunction";
       pre := fun p =>   EWellformed.wf_glob named_extraction_env_flags_mlf p.1 /\ (exists t, EWellformed.wellformed (switch_off_box extraction_env_flags_mlf) p.1 0 t /\ ∥ represents [] [] p.2 t∥) /\
                        good_for_extraction named_extraction_env_flags_mlf p ;
-      transform p _ := compile_program p ;
+      transform p _ := compile_program uci uei upi p ;
       post := fun p => CompileCorrect.wellformed (map (fun '(i,_) => i) p.1) [] p.2 ;
-      obseq p _ p' v v' := forall (hh:heap), v' = CompileCorrect.compile_value p.1 v
+      obseq p _ p' v v' := forall (hh:heap), v' = ucompile_value p.1 v
   |}.
 Next Obligation. sq.
   erewrite (map_ext _ fst).
-  eapply (compile_wellformed _ 0 _ H2).
+  eapply (ucompile_wellformed _ 0 _ H2).
   eapply H3.
   eapply H4. eapply H5.
   intros. now destruct x.
 Qed.
 Next Obligation.
-  red. intros. exists (compile_value p.1 v); eauto.
+  red. intros. exists (ucompile_value p.1 v); eauto.
 Qed.
+
+End user_backend.
 
 Program Definition post_verified_named_erasure_pipeline `{Heap}:
  Transform.t EAst.global_declarations _ _ _ _ EWcbvEvalNamed.value
@@ -446,7 +466,7 @@ Program Definition verified_named_erasure_pipeline `{Heap}:
  Transform.t global_env_ext_map _ _ _ _ EWcbvEvalNamed.value
              PCUICTransform.eval_pcuic_program
              (fun p v => ∥ EWcbvEvalNamed.eval p.1 [] p.2 v ∥) :=
-  verified_erasure_pipeline default_erasure_config ▷
+  verified_erasure_pipeline ▷
   post_verified_named_erasure_pipeline.
 
 Program Definition verified_malfunction_pipeline `{Heap} :
@@ -454,7 +474,7 @@ Program Definition verified_malfunction_pipeline `{Heap} :
              PCUICTransform.eval_pcuic_program
              (fun _ _ => True) :=
   verified_named_erasure_pipeline ▷
-  compile_to_malfunction.
+  compile_to_malfunction uci uei upi compile_value compile_wellformed.
 Next Obligation.
   cbn. intros.
   destruct p as [Σ t]. split. apply H1. sq. split. 2: eauto.
@@ -477,7 +497,7 @@ Section compile_malfunction_pipeline.
 
   Variable Normalisation : forall Σ0 : global_env_ext, wf_ext Σ0 -> NormalizationIn Σ0.
 
-  Definition compile_malfunction_pipeline := transform verified_malfunction_pipeline (Σ, t) (precond _ _ _ _ expΣ expt typing _ default_erasure_config).
+  Definition compile_malfunction_pipeline := transform verified_malfunction_pipeline (Σ, t) (precond _ _ _ _ expΣ expt typing _).
 
 End compile_malfunction_pipeline.
 
@@ -488,13 +508,8 @@ Local Existing Instance CanonicalPointer.
 
 (* This also optionally runs typed erasure and/or the cofix to fix translation *)
 Program Definition switchable_erasure_pipeline econf :=
-  if econf.(enable_typed_erasure) then verified_typed_erasure_pipeline econf ▷ (optional_unsafe_transforms econf)
-  else verified_erasure_pipeline_mapping econf ▷ (optional_unsafe_transforms econf).
-Next Obligation.
-Proof.
-  unfold optional_unsafe_transforms; cbn.
-  destruct econf as [[[] ? ? ?] ? ? [] ?]=> //.
-Qed.
+  if econf.(enable_typed_erasure) then verified_typed_erasure_pipeline econf
+  else verified_erasure_pipeline_mapping ▷ (optional_unsafe_transforms econf).
 Next Obligation.
 Proof.
   unfold optional_unsafe_transforms; cbn.
@@ -508,7 +523,7 @@ Program Definition malfunction_pipeline
   pre_erasure_pipeline_mapping ▷
   switchable_erasure_pipeline config ▷
   post_verified_named_erasure_pipeline ▷
-  compile_to_malfunction.
+  compile_to_malfunction uci uei upi compile_value compile_wellformed.
 Next Obligation.
   unfold switchable_erasure_pipeline.
   destruct enable_typed_erasure => //.

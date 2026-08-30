@@ -16,8 +16,14 @@ extraction/ceresString.ml
 extraction/ceresString.mli
 extraction/compile.ml
 extraction/compile.mli
+extraction/compileCorrect.ml
+extraction/compileCorrect.mli
+extraction/compileDefault.ml
+extraction/compileDefault.mli
 extraction/decimalString.ml
 extraction/decimalString.mli
+extraction/defaultCorrect.ml
+extraction/defaultCorrect.mli
 extraction/eAst.ml
 extraction/eAst.mli
 extraction/eAstUtils.ml

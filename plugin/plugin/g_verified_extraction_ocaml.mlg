@@ -38,8 +38,12 @@ let interp_inductive_mapping (ind, (tyna, tags)) =
   (ind, (Caml_bytestring.bytestring_of_caml_string tyna,
     List.map Caml_nat.nat_of_caml_int tags))
 
-let interp_unsafe uns =
+(* MetaRocq moved the inlining flag out of [erasure_configuration] and into
+   [unsafe_passes]; the plugin still exposes it as the [-no-inline] flag, so it
+   is threaded in here rather than set on the configuration record. *)
+let interp_unsafe ~inlining uns =
   { Erasure0.cofix_to_lazy = uns.cofix_to_lazy;
+    Erasure0.inlining = inlining;
     Erasure0.unboxing = uns.unboxing;
     Erasure0.betared = uns.betared;
     Erasure0.inductives_extraction = uns.inductives_extraction }
@@ -65,9 +69,9 @@ let interp_pipeline_config c =
     prims = prims } = c in
   let erasure_config =
     Erasure0.({
-      enable_unsafe = interp_unsafe enable_unsafe; enable_typed_erasure;
+      enable_unsafe = interp_unsafe ~inlining:(not no_inlining) enable_unsafe;
+      enable_typed_erasure;
       dearging_config = default_dearging_config;
-      inlining = not no_inlining;
       inlined_constants;
       extracted_inductives = interp_extracted_inductives extracted_inductives
       })

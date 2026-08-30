@@ -103,9 +103,12 @@ CeresSerialize
 Sint63
 Malfunction
 Compile
+CompileDefault
 Serialize_util
 Serialize
 SemanticsSpec
+CompileCorrect
+DefaultCorrect
 Pipeline
 
 G_verified_extraction_ocaml

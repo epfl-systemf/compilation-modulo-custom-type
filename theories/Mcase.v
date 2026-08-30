@@ -93,20 +93,21 @@ Proof.
   rewrite in_app_iff in *; firstorder subst.
 Qed.
 
-Lemma eval_app_ `{Heap} globals locals args values values' nms' nms b v l h :
+Lemma eval_app_ `{Heap} globals locals args values values' nms' nms b v l h h' :
   #|args| = #|nms| -> 
   #|nms'| = #|values'| ->
+  nms <> [] ->
   NoDup (nms' ++ nms) ->
   Forall2 (fun e v => eval globals locals h e h v) args values ->
-  eval globals (add_multiple (nms' ++ nms) (values' ++ values) locals) h b h v ->
+  eval globals (add_multiple (nms' ++ nms) (values' ++ values) locals) h b h' v ->
   eval globals locals h l h (Func_ nms (add_multiple nms' values' locals) b v) ->
-  eval globals locals h (Mapply_ (l, args)) h v.
+  eval globals locals h (Mapply_ (l, args)) h' v.
 Proof.
   rename H into HP; rename H0 into HH. 
-  intros Hlen Hlenv Hdup H Heval Hl.
+  intros Hlen Hlenv Hne Hdup H Heval Hl.
   eapply (eval_app_nested_ globals locals args l []). cbn.
-  induction args in H, b, nms, nms', Hlen, Heval, v, values, values', Hl, l, Hdup, Hlenv |- *.
-  - cbn. destruct nms; cbn in *; try lia. eauto.
+  induction args in H, b, nms, nms', Hlen, Heval, v, values, values', Hl, l, Hdup, Hlenv, Hne |- *.
+  - cbn. destruct nms; cbn in *; try lia. congruence.
   - destruct nms as [ | nm nms]; cbn in Hlen. 1: lia.
     inversion H. subst. rename H2 into Hx.
     destruct args.
@@ -116,8 +117,10 @@ Proof.
       eapply NoDup_incl_NoDup; eauto. rewrite length_app; cbn; lia. intros ? ?; rewrite in_app_iff in *; firstorder.
     + destruct nms as [ | nm' nms]. cbn in *; lia.
       cbn. eapply IHargs with (nms' := nms' ++ [nm]) (values' := values' ++ [y]).
-      5:{ rewrite <- !app_assoc. cbn. eapply Heval. }
-      1: cbn; eauto. 1:{ rewrite !length_app; cbn; lia. } 1:{ rewrite <- !app_assoc. cbn. eauto. } eauto.
+      6:{ rewrite <- !app_assoc. cbn. eapply Heval. }
+      1: cbn; eauto. 1:{ rewrite !length_app; cbn; lia. }
+      1:{ congruence. }
+      1:{ rewrite <- !app_assoc. cbn. eauto. } eauto.
       econstructor; [ eauto.. | ].
       cbn. destruct nms; rewrite add_to_add_multiple.
       * econstructor.
@@ -132,25 +135,26 @@ Proof.
       * lia.
 Qed.
 
-Lemma eval_apply_lambda `{Heap} globals locals args nms b values v h : 
+Lemma eval_apply_lambda `{Heap} globals locals args nms b values v h h' : 
   #|args| = #|nms| -> 
   NoDup nms ->
   Forall2 (fun e v => eval globals locals h e h v) args values ->
-  eval globals (add_multiple nms values locals) h b h v ->
-  eval globals locals h (Mapply_ (Mlambda_ (nms, b), args)) h v.
+  eval globals (add_multiple nms values locals) h b h' v ->
+  eval globals locals h (Mapply_ (Mlambda_ (nms, b), args)) h' v.
 Proof.
-  rename H into HP; rename H0 into HH. intros.
-  eapply eval_app_ with (nms' := []) (values' := []); eauto.
-  destruct nms.
-  - cbn. eauto.
-  - cbn. destruct nms.
-    + econstructor; firstorder.
-    + econstructor. cbn. lia.
+  rename H into HP; rename H0 into HH. intros Hlen Hdup Hargs Hbody.
+  destruct nms as [ | nm nms].
+  - destruct args; cbn in Hlen; try lia. cbn in *. eauto.
+  - eapply eval_app_ with (nms' := []) (values' := []); eauto.
+    + congruence.
+    + cbn. destruct nms.
+      * econstructor; firstorder.
+      * econstructor. cbn. lia.
 Qed.
 
 From Stdlib Require Import ZArith.
 
-Lemma eval_case_block `{Heap} globals locals discr i args brs nms br v h num_args  :
+Lemma eval_case_block `{Heap} globals locals discr i args brs nms br v h h' num_args  :
   eval globals locals h discr h (Block (int_of_nat (blocks_until i num_args), args)) ->
   nms <> [] ->
   #|num_args| < Z.to_nat Int63.wB ->
@@ -159,8 +163,8 @@ Lemma eval_case_block `{Heap} globals locals discr i args brs nms br v h num_arg
   nth_error brs i = Some (nms, br) -> 
   NoDup nms ->
   #|args| = #|nms| ->
-  eval globals (add_multiple nms args locals) h br h v ->
-  eval globals locals h (Mcase (num_args, discr, brs)) h v.
+  eval globals (add_multiple nms args locals) h br h' v ->
+  eval globals locals h (Mcase (num_args, discr, brs)) h' v.
 Proof.
   rename H into HP; rename H0 into HH. 
   intros Hdiscr Hnms Hln Hargs Hnum Hnth Hdup Hlen Hbr.
@@ -265,13 +269,13 @@ Proof.
   reflexivity.
 Qed.
 
-Lemma eval_case_int `{Heap} globals locals discr i brs br v h  num_args :
+Lemma eval_case_int `{Heap} globals locals discr i brs br v h h' num_args :
   eval globals locals h discr h (value_Int (Int, Z_of_nat (nonblocks_until i num_args))) ->
   #|num_args| < Z.to_nat Int63.wB ->
   nth_error num_args i = Some 0 ->
   nth_error brs i = Some ([], br) -> 
-  eval globals locals h br h v ->
-  eval globals locals h (Mcase (num_args, discr, brs)) h v.
+  eval globals locals h br h' v ->
+  eval globals locals h (Mcase (num_args, discr, brs)) h' v.
 Proof.
   rename H into HP; rename H0 into HH. 
   intros Hdiscr Hln Hnum Hnth Hbr.

@@ -19,9 +19,11 @@ theories/Serialize.v
 theories/Deserialize.v
 
 theories/Compile.v
+theories/CompileDefault.v
 theories/Pipeline.v
 
 theories/CompileCorrect.v
+theories/DefaultCorrect.v
 theories/PipelineCorrect.v
 
 theories/RealizabilitySemantics.v
