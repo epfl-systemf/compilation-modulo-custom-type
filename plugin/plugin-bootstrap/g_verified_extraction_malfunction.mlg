@@ -244,9 +244,9 @@ let interp_inductives_mapping =
 let interp_inlining knset =
   Obj.magic (FixProgram.fix_set knset)
 
-let interp_unsafe uns =
+let interp_unsafe ~inlining uns =
   { Compile_malfunction.cofix_to_lazy = uns.cofix_to_lazy;
-    reorder_constructors = true;
+    inlining;
     unboxing = uns.unboxing;
     betared = uns.betared;
     inductives_extraction = uns.inductives_extraction }
@@ -271,13 +271,12 @@ let interp_pipeline_config c : Compile_malfunction.malfunction_pipeline_config =
         overridden_masks = overridden_masks } = dearging_config in *)
   let erasure_config =
     Compile_malfunction.({
-      enable_unsafe = interp_unsafe enable_unsafe;
+      enable_unsafe = interp_unsafe ~inlining:(not no_inlining) enable_unsafe;
       enable_typed_erasure = enable_typed_erasure;
       dearging_config =
         { do_trim_ctor_masks = false;
           do_trim_const_masks = true;
           overridden_masks = (fun _ -> None) };
-      inlining = not no_inlining;
       inlined_constants = interp_inlining inlined_constants;
       extracted_inductives = interp_extracted_inductives extracted_inductives } )
   in
