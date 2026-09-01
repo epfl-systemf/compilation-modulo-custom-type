@@ -350,3 +350,72 @@ Proof.
   intros xs σ el Hl. exists (sort_m xs).
   split; [apply eval_sort; exact Hl | split; [apply sort_perm | apply sort_sorted]].
 Qed.
+
+Definition bE (b: bool): exp := if b then bTrue else bFalse.
+
+Lemma ev_bE: forall σ b, ev σ (bE b) (b2v b).
+Proof.
+  intros σ b. destruct b; unfold bE, bTrue, bFalse, b2v.
+  - eapply eval_constr; [apply hc_true | exact I | constructor | constructor].
+  - eapply eval_constr; [apply hc_false | exact I | constructor | constructor].
+Qed.
+
+Lemma ev_charE: forall σ b0 b1 b2 b3 b4 b5 b6 b7,
+  ev σ (charE (bE b0) (bE b1) (bE b2) (bE b3) (bE b4) (bE b5) (bE b6) (bE b7))
+       (c2v (Ascii b0 b1 b2 b3 b4 b5 b6 b7)).
+Proof.
+  intros. unfold charE, c2v.
+  eapply eval_constr;
+    [ eexists; split; [reflexivity | left; reflexivity] | exact I | | ].
+  - repeat (econstructor; [apply ev_bE|]). constructor.
+  - repeat (constructor; [apply vht_bool|]). constructor.
+Qed.
+
+Definition main_input: list ascii :=
+  [Ascii false true false false false false false false;
+   Ascii true false false false false false false false;
+   Ascii true true false false false false false false].
+
+Lemma ev_main_list: forall σ,
+  ev σ (Let "l"
+          (consE (charE bFalse bTrue bFalse bFalse bFalse bFalse bFalse bFalse)
+             (consE (charE bTrue bFalse bFalse bFalse bFalse bFalse bFalse bFalse)
+                (consE (charE bTrue bTrue bFalse bFalse bFalse bFalse bFalse bFalse)
+                   nilE)))
+          (Call "print" [Call "sort" [Var "l"]]))
+       (l2v (sort_m main_input)).
+Proof.
+  intro σ.
+  eapply eval_let.
+  - apply ev_consE with (ah := Ascii false true false false false false false false);
+      [apply (ev_charE σ false true false false false false false false)|].
+    apply ev_consE with (ah := Ascii true false false false false false false false);
+      [apply (ev_charE σ true false false false false false false false)|].
+    apply ev_consE with (ah := Ascii true true false false false false false false);
+      [apply (ev_charE σ true true false false false false false false)|].
+    apply ev_nilE.
+  - eapply eval_call' with (xs := [("x", None)]).
+    + reflexivity.
+    + econstructor; [| constructor].
+      apply eval_sort with (xs := main_input).
+      apply eval_var. reflexivity.
+    + reflexivity.
+    + constructor; [exact I | constructor].
+    + apply eval_var. reflexivity.
+Qed.
+
+Theorem main_sorted:
+  ev ENil
+    (Let "l"
+       (consE (charE bFalse bTrue bFalse bFalse bFalse bFalse bFalse bFalse)
+          (consE (charE bTrue bFalse bFalse bFalse bFalse bFalse bFalse bFalse)
+             (consE (charE bTrue bTrue bFalse bFalse bFalse bFalse bFalse bFalse)
+                nilE)))
+       (Call "print" [Call "sort" [Var "l"]]))
+    (l2v (sort_m main_input))
+  /\ Permutation main_input (sort_m main_input)
+  /\ Sorted le_rel (sort_m main_input).
+Proof.
+  split; [apply ev_main_list | split; [apply sort_perm | apply sort_sorted]].
+Qed.
+

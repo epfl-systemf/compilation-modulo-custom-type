@@ -192,7 +192,8 @@ Section ArrayCopy.
           (forall ofs ch, (ofs + size_chunk ch <= da + 8 * C)%Z \/ (da + 8 * (C + Z.of_nat rem) <= ofs)%Z ->
               Mem.load ch m' dstb ofs = Mem.load ch m dstb ofs) /\
           (forall k, k <> i -> le' ! k = le ! k) /\
-          Mem.nextblock m' = Mem.nextblock m.
+          Mem.nextblock m' = Mem.nextblock m /\
+          Mem.unchanged_on (fun b _ => b <> dstb) m m'.
   Proof.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
@@ -214,7 +215,8 @@ Section ArrayCopy.
       split; [intros j Hj; lia|].
       split; [reflexivity|].
       split; [reflexivity|].
-      split; [reflexivity|reflexivity].
+      split; [reflexivity|].
+      split; [reflexivity | apply Mem.unchanged_on_refl].
     - set (N := (C + Z.of_nat (S r))%Z) in *.
       assert (HCltN: (C < N)%Z) by (unfold N; lia).
       assert (HCb: (0 <= C <= Int64.max_unsigned)%Z) by (unfold N in Hboundd; lia).
@@ -246,7 +248,7 @@ Section ArrayCopy.
       destruct (IH dstp srcp i n dstb srcb da sa Hdsne Hin Hidp Hisp Hda0 Hsa0 Hda8 (C + 1) le1 m1
                   Hi1 Hn1 Hdp1 Hsp1 ltac:(lia)
                   ltac:(unfold N in Hboundd; lia) ltac:(unfold N in Hbounds; lia) Hperm1 Hsrc1)
-        as (le' & m' & Hexec' & Hcopy' & Hpresb' & Hpresd' & Hframe' & Hnb').
+        as (le' & m' & Hexec' & Hcopy' & Hpresb' & Hpresd' & Hframe' & Hnb' & Hun').
       exists le', m'.
       assert (Hload_dstC: Mem.load Mptr m1 dstb (da + 8 * C) = Some v).
       { rewrite (Mem.load_store_same _ _ _ _ _ _ Hstore). f_equal. apply load_result_tvalp; exact Hvcast. }
@@ -298,7 +300,11 @@ Section ArrayCopy.
       split.
       { intros k Hk. rewrite (Hframe' k Hk). unfold le1. rewrite PTree.gso by exact Hk.
         reflexivity. }
-      rewrite Hnb'. eapply Mem.nextblock_store; exact Hstore.
+      split.
+      { rewrite Hnb'. eapply Mem.nextblock_store; exact Hstore. }
+      eapply Mem.unchanged_on_trans; [| exact Hun'].
+      eapply Mem.store_unchanged_on; [exact Hstore|].
+      intros j _ Hc. apply Hc. reflexivity.
   Qed.
 
 End ArrayCopy.

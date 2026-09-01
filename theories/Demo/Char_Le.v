@@ -369,47 +369,53 @@ Section Discharge.
   Hypothesis uei_top_bool: uei_top "Bool" = LowerClightChar.cuei SP.reg inner_uei "Bool".
   Hypothesis uei_top_char: uei_top "Char" = LowerClightChar.cuei SP.reg inner_uei "Char".
 
-  Variable inv_top: mem -> S.value -> val -> Prop.
-  Hypothesis inv_top_bool: forall m c vs x,
-      inv_top m (S.VConstr "Bool" c vs) x
+  Variable backend: Type.
+  Variable vbackend: S.value -> backend.
+  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Notation world := (block -> option backend).
+
+  Variable inv_top: world -> mem -> S.value -> val -> Prop.
+  Hypothesis inv_top_bool: forall (W: world) m c vs x,
+      inv_top W m (S.VConstr "Bool" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.boolval (S.VConstr "Bool" c vs))).
-  Hypothesis inv_top_char: forall m c vs x,
-      inv_top m (S.VConstr "Char" c vs) x
+  Hypothesis inv_top_char: forall (W: world) m c vs x,
+      inv_top W m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
   Variable uti: thunk_impl.
   Variable uai: apply_impl.
 
-  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv ge uei_top uai inv_top).
+  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv ge uei_top uai backend vbackend inv_top).
 
-  Lemma char_le_inputs_related: forall m a,
-    cval_rel m (c2v a) (Vlong (Int64.repr (LowerClightChar.charval (c2v a)))).
+  Lemma char_le_inputs_related: forall W m a,
+    cval_rel W m (c2v a) (Vlong (Int64.repr (LowerClightChar.charval (c2v a)))).
   Proof.
-    intros m a. destruct (is_charv_c2v a) as (bs & Hbs & Hf & Hl).
+    intros W m a. destruct (is_charv_c2v a) as (bs & Hbs & Hf & Hl).
     rewrite Hbs. eapply LowerClightChar.char_grel; eauto.
   Qed.
 
-  Lemma char_le_output_related: forall m b,
-    cval_rel m (b2v b) (Vlong (Int64.repr (LowerClightChar.boolval (b2v b)))).
+  Lemma char_le_output_related: forall W m b,
+    cval_rel W m (b2v b) (Vlong (Int64.repr (LowerClightChar.boolval (b2v b)))).
   Proof.
-    intros m b. eapply LowerClightChar.boolv_grel; eauto using is_boolv_b2v.
+    intros W m b. eapply LowerClightChar.boolv_grel; eauto using is_boolv_b2v.
   Qed.
 
-  Lemma cval_rel_char: forall m c vs x,
+  Lemma cval_rel_char: forall W m c vs x,
     S.wf_value SP.reg (S.VConstr "Char" c vs) ->
-    cval_rel m (S.VConstr "Char" c vs) x ->
+    cval_rel W m (S.VConstr "Char" c vs) x ->
     LowerClightChar.is_charv (S.VConstr "Char" c vs) /\
     x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
   Proof.
-    intros m c vs x Hwf Hrel. split.
+    intros W m c vs x Hwf Hrel. split.
     - inversion Hwf as [t0 c0 args0 ats Hhc Hwt Hwfa|]; subst.
       destruct (LowerClightChar.char_ctor SP.reg Char_reg c ats Hhc) as [Hc Hat].
       subst c ats.
       exists vs. split; [reflexivity|]. split.
       + eapply LowerClightChar.wf_fields_boolv; eauto.
       + apply Forall2_length in Hwt. rewrite repeat_length in Hwt. lia.
-    - exact (proj1 (inv_top_char m c vs x)
-               (LowerClightCorrect.val_rel_open SP.reg fenv ge uei_top uai inv_top m _ _ _ x Hrel)).
+    - exact (proj1 (inv_top_char W m c vs x)
+               (LowerClightCorrect.val_rel_open SP.reg fenv ge uei_top uai backend vbackend inv_top
+                  W m _ _ _ x Hrel)).
   Qed.
 
   Variable cl_a cl_b: ident.
@@ -421,7 +427,7 @@ Section Discharge.
               Genv.find_funct_ptr ge b = Some (Internal (char_le_fn cl_a cl_b)).
 
   Lemma forward_sim_funcall_custom_char_le:
-    forall f fid n fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v (W: world) m vals,
       S.lookup_fun SP.program f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) cfuns = Some (f, fd) ->
       fenv f = Some (fid, n) ->
@@ -429,23 +435,26 @@ Section Discharge.
       S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) SP.program
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value SP.reg) vs ->
-      Forall2 (cval_rel m) vs vals ->
-      exists m' vres,
+      Forall2 (cval_rel W m) vs vals ->
+      LowerClightCorrect.wf_world backend wf_extra W m ->
+      exists (W': world) m' vres,
         LowerClightCorrect.has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
-          mem_incr m m' /\ cval_rel m' v vres.
+          LowerClightCorrect.wpres SP.reg fenv ge uei_top uai backend vbackend inv_top W m W' m' /\
+          LowerClightCorrect.wf_world backend wf_extra W' m' /\
+          cval_rel W' m' v vres.
   Proof.
-    intros f fid n fd xs body tlab vs v m vals Hlookup Hfind Hfenv Hlen Hsrc Hwfvs Hrel.
+    intros f fid n fd xs body tlab vs v W m vals Hlookup Hfind Hfenv Hlen Hsrc Hwfvs Hrel Hwfw.
     unfold cfuns in Hfind. cbn [find] in Hfind.
     destruct (String.eqb "char_le" f) eqn:Ef; [|discriminate Hfind].
     apply String.eqb_eq in Ef. subst f. clear Hfind.
     vm_compute in Hlookup. inversion Hlookup; subst. clear Hlookup.
     destruct vs as [|v0 [|v1 [|? ?]]]; cbn in Hlen; try discriminate Hlen.
     inversion Hrel; subst.
-    match goal with H: cval_rel _ v0 _ |- _ => rename H into Hcv0 end.
+    match goal with H: cval_rel _ _ v0 _ |- _ => rename H into Hcv0 end.
     inversion Hwfvs as [|? ? Hwf0 Hwfr]; subst.
     inversion Hwfr as [|? ? Hwf1 ?]; subst.
     match goal with H: Forall2 _ [v1] _ |- _ => inversion H; subst end.
-    match goal with H: cval_rel _ v1 _ |- _ => rename H into Hcv1 end.
+    match goal with H: cval_rel _ _ v1 _ |- _ => rename H into Hcv1 end.
     match goal with H: Forall2 _ [] _ |- _ => inversion H; subst end.
     clear Hrel.
     cbn [map fst S.extend_env_list] in Hsrc.
@@ -453,7 +462,7 @@ Section Discharge.
       match goal with He: S.eval _ _ _ _ _ (S.Var "a") _ |- _ => inversion He end;
       match goal with Hl: S.lookup _ "a" = Some _ |- _ =>
         cbn in Hl; injection Hl as Hl; subst v0 end;
-      apply (cval_rel_char _ _ _ _ Hwf0) in Hcv0;
+      apply (cval_rel_char _ _ _ _ _ Hwf0) in Hcv0;
       destruct Hcv0 as [[bs0 [Heqv0 [Hf0 Hlb0]]] Hx0];
       inversion Heqv0; subst.
     2:{ match goal with H: S.find_branch _ "MkChar" = None |- _ =>
@@ -471,7 +480,7 @@ Section Discharge.
       match goal with He: S.eval _ _ _ _ _ (S.Var "b") _ |- _ => inversion He end;
       match goal with Hl: S.lookup _ "b" = Some _ |- _ =>
         cbn in Hl; injection Hl as Hl; subst v1 end;
-      apply (cval_rel_char _ _ _ _ Hwf1) in Hcv1;
+      apply (cval_rel_char _ _ _ _ _ Hwf1) in Hcv1;
       destruct Hcv1 as [[bs1 [Heqv1 [Hf1 Hlb1]]] Hx1];
       inversion Heqv1; subst.
     2:{ match goal with H: S.find_branch _ "MkChar" = None |- _ =>
@@ -502,11 +511,12 @@ Section Discharge.
     match goal with H: S.eval _ _ _ _ _ _ (b2v (ble ax ay)) |- _ => rename H into Hbe end.
     pose proof (eval_det _ _ _ _ _ _ _ _ Hsrc Hbe) as Hv.
     destruct (char_le_install fid n Hfenv) as [b [Hsym Hfun]].
-    exists m, (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
-    split; [|split].
+    exists W, m, (Vlong (Int64.repr (LowerClightChar.boolval (b2v (ble ax ay))))).
+    split; [|split; [|split]].
     - cbn [Datatypes.length].
       apply (char_le_has_call cl_a cl_b ge fid b m ax ay cl_ne Hsym Hfun).
-    - apply mem_incr_refl.
+    - apply LowerClightCorrect.wpres_nil.
+    - exact Hwfw.
     - rewrite Hv. apply char_le_output_related.
   Qed.
 

@@ -29,6 +29,20 @@ Inductive value: Type :=
 | VConstr (t: typename) (c: cname) (args: list value)
 | VThunk (f: var) (args: list value).
 
+Fixpoint value_ind_strong (P: value -> Prop)
+  (Hc: forall t c args, Forall P args -> P (VConstr t c args))
+  (Ht: forall f args, Forall P args -> P (VThunk f args))
+  (v: value) {struct v}: P v :=
+  let fix go (l: list value): Forall P l :=
+    match l return Forall P l with
+    | nil => Forall_nil P
+    | cons a l' => Forall_cons a (value_ind_strong P Hc Ht a) (go l')
+    end in
+  match v with
+  | VConstr t c args => Hc t c args (go args)
+  | VThunk f args => Ht f args (go args)
+  end.
+
 Definition thunk_typename: typename := "Thunk"%string.
 Inductive value_has_type: value -> typename -> Prop :=
 | vht_constr: forall t c args,

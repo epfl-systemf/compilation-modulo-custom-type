@@ -130,15 +130,21 @@ Section PrintRel.
   Variable uei_top: S.typename -> elim_impl.
   Hypothesis uei_top_list: uei_top "List" = LowerClightDefault.uei SP.reg "List".
 
-  Variable inv_top: mem -> S.value -> val -> Prop.
-  Hypothesis inv_top_list: forall m c vs x,
-      inv_top m (S.VConstr "List" c vs) x
-      <-> LowerClightDefault.boxed_inv SP.reg m (S.VConstr "List" c vs) x.
-  Hypothesis inv_top_char: forall m c vs x,
-      inv_top m (S.VConstr "Char" c vs) x
+  Variable backend: Type.
+  Variable vbackend: S.value -> backend.
+  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable kdef: backend.
+  Notation world := (block -> option backend).
+
+  Variable inv_top: world -> mem -> S.value -> val -> Prop.
+  Hypothesis inv_top_list: forall (W: world) m c vs x,
+      inv_top W m (S.VConstr "List" c vs) x
+      <-> LowerClightDefault.boxed_inv SP.reg backend kdef W m (S.VConstr "List" c vs) x.
+  Hypothesis inv_top_char: forall (W: world) m c vs x,
+      inv_top W m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
-  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top).
+  Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) backend vbackend inv_top).
 
 Lemma cons_tagval: LowerClightDefault.tagval SP.reg "List" "Cons" = Vlong (Int64.repr 4).
 Proof. vm_compute; reflexivity. Qed.
@@ -146,49 +152,50 @@ Proof. vm_compute; reflexivity. Qed.
 Lemma nil_tagval: LowerClightDefault.tagval SP.reg "List" "Nil" = Vlong (Int64.repr 3).
 Proof. vm_compute; reflexivity. Qed.
 
-Lemma list_boxed: forall m xs x,
-  cval_rel m (l2v xs) x ->
-  LowerClightDefault.boxed_inv SP.reg m (l2v xs) x.
+Lemma list_boxed: forall W m xs x,
+  cval_rel W m (l2v xs) x ->
+  LowerClightDefault.boxed_inv SP.reg backend kdef W m (l2v xs) x.
 Proof.
-  intros m xs x H.
+  intros W m xs x H.
   destruct xs as [|a xs']; cbn [l2v] in *;
     apply inv_top_list;
-    exact (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top m _ _ _ x H).
+    exact (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) backend vbackend inv_top W m _ _ _ x H).
 Qed.
 
-Lemma cval_rel_nil_inv: forall m x,
-  cval_rel m (l2v []) x ->
+Lemma cval_rel_nil_inv: forall W m x,
+  cval_rel W m (l2v []) x ->
   exists lb, x = Vptr lb Ptrofs.zero /\ Mem.load Mptr m lb 0 = Some (Vlong (Int64.repr 3)).
 Proof.
-  intros m x H.
+  intros W m x H.
   assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
   assert (HIs: Int.max_signed = 2147483647%Z) by reflexivity.
-  destruct (list_boxed m [] x H) as (lb & xs0 & Hx & Htag & Hmf & Hlen).
+  destruct (list_boxed W m [] x H) as (lb & xs0 & Hx & Hown & Htag & Hmf & Hlen).
   exists lb. split; [exact Hx|].
   rewrite LowerClightDefault.slot_at_zero in Htag by (simpl; lia).
   replace (8 * Z.of_nat 0)%Z with 0%Z in Htag by lia.
   rewrite <- nil_tagval. exact Htag.
 Qed.
 
-Lemma cval_rel_cons_inv: forall m a xs' x,
-  cval_rel m (l2v (a :: xs')) x ->
+Lemma cval_rel_cons_inv: forall W m a xs' x,
+  cval_rel W m (l2v (a :: xs')) x ->
   exists lb xh xt,
     x = Vptr lb Ptrofs.zero /\
     Mem.load Mptr m lb 0 = Some (Vlong (Int64.repr 4)) /\
     Mem.load Mptr m lb (LowerClightDefault.foff 0) = Some xh /\
-    cval_rel m (c2v a) xh /\
+    cval_rel W m (c2v a) xh /\
     Mem.load Mptr m lb (LowerClightDefault.foff 1) = Some xt /\
-    cval_rel m (l2v xs') xt.
+    cval_rel W m (l2v xs') xt.
 Proof.
-  intros m a xs' x H.
+  intros W m a xs' x H.
   assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
   assert (HIs: Int.max_signed = 2147483647%Z) by reflexivity.
-  pose proof (list_boxed m (a :: xs') x H) as BINV.
+  pose proof (list_boxed W m (a :: xs') x H) as BINV.
   assert (HB: (Z.of_nat (Datatypes.length [c2v a; l2v xs']) <= Int.max_signed)%Z)
     by (simpl; lia).
-  destruct (LowerClightDefault.grel_concrete_rel SP.reg fenv SP.program rge Hptr64_pv uei_top inv_top
-              m "List" "Cons" [c2v a; l2v xs'] x uei_top_list HB BINV H)
-    as (lb & xs0 & Hx & Htag & Hmf & Hvs).
+  destruct (LowerClightDefault.grel_concrete_rel SP.reg fenv SP.program rge Hptr64_pv
+              backend kdef vbackend uei_top inv_top
+              W m "List" "Cons" [c2v a; l2v xs'] x uei_top_list HB BINV H)
+    as (lb & xs0 & Hx & Hown & Htag & Hmf & Hvs).
   inversion Hvs as [|v0 w0 vr0 wr0 Hg0 Hvs1]; subst.
   inversion Hvs1 as [|v1 w1 vr1 wr1 Hg1 Hvs2]; subst.
   inversion Hvs2; subst.
@@ -210,13 +217,13 @@ Proof.
   exact Hg1.
 Qed.
 
-Lemma cval_rel_char: forall m c vs x,
-  cval_rel m (S.VConstr "Char" c vs) x ->
+Lemma cval_rel_char: forall W m c vs x,
+  cval_rel W m (S.VConstr "Char" c vs) x ->
   x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 Proof.
-  intros m c vs x H.
-  exact (proj1 (inv_top_char m c vs x)
-           (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top m _ _ _ x H)).
+  intros W m c vs x H.
+  exact (proj1 (inv_top_char W m c vs x)
+           (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) backend vbackend inv_top W m _ _ _ x H)).
 Qed.
 
 Lemma eval_deref0: forall ge le m t b v,
@@ -292,29 +299,29 @@ Proof. reflexivity. Qed.
 Lemma bool_val_ofbool: forall (m: mem) b, bool_val (Val.of_bool b) tint m = Some b.
 Proof. intros m []; reflexivity. Qed.
 
-Lemma cval_rel_list_ptr: forall m xs x,
-  cval_rel m (l2v xs) x -> exists lb, x = Vptr lb Ptrofs.zero.
+Lemma cval_rel_list_ptr: forall W m xs x,
+  cval_rel W m (l2v xs) x -> exists lb, x = Vptr lb Ptrofs.zero.
 Proof.
-  intros m [|a xs'] x H.
+  intros W m [|a xs'] x H.
   - apply cval_rel_nil_inv in H. destruct H as [lb [Hx _]]. exists lb; exact Hx.
   - apply cval_rel_cons_inv in H. destruct H as [lb [? [? [Hx _]]]]. exists lb; exact Hx.
 Qed.
 
-Lemma cval_rel_list_tag: forall m xs lb,
-  cval_rel m (l2v xs) (Vptr lb Ptrofs.zero) ->
+Lemma cval_rel_list_tag: forall W m xs lb,
+  cval_rel W m (l2v xs) (Vptr lb Ptrofs.zero) ->
   Mem.load Mptr m lb 0 = Some (Vlong (Int64.repr (list_tagZ xs))).
 Proof.
-  intros m [|a xs'] lb H.
+  intros W m [|a xs'] lb H.
   - apply cval_rel_nil_inv in H. destruct H as [lb' [Hx Hload]]. inversion Hx; subst. exact Hload.
   - apply cval_rel_cons_inv in H. destruct H as [lb' [? [? [Hx [Hload _]]]]].
     inversion Hx; subst. exact Hload.
 Qed.
 
-Lemma char_head_val: forall m a xh,
-  cval_rel m (c2v a) xh ->
+Lemma char_head_val: forall W m a xh,
+  cval_rel W m (c2v a) xh ->
   xh = Vlong (Int64.repr (LowerClightChar.charval (c2v a))).
 Proof.
-  intros m a xh H. destruct a as [a0 a1 a2 a3 a4 a5 a6 a7]. cbn [c2v] in H.
+  intros W m a xh H. destruct a as [a0 a1 a2 a3 a4 a5 a6 a7]. cbn [c2v] in H.
   apply cval_rel_char in H. exact H.
 Qed.
 
@@ -336,7 +343,7 @@ Definition print_loop_body : statement :=
           (Sset _t'1 (Ederef (Ecast (Etempvar _tl (tptr tvoid)) (tptr (tptr tvoid))) (tptr tvoid)))
           (Sset _tag (Ecast (Etempvar _t'1 (tptr tvoid)) tulong))))).
 
-Lemma print_loop_correct: forall xs (ge: genv) bpf bstr bpc lb m le,
+Lemma print_loop_correct: forall xs (W: world) (ge: genv) bpf bstr bpc lb m le,
   Genv.find_symbol ge _printf = Some bpf ->
   Genv.find_funct_ptr ge bpf =
     Some (External (EF_external "printf" printf_sig)
@@ -344,7 +351,7 @@ Lemma print_loop_correct: forall xs (ge: genv) bpf bstr bpc lb m le,
   Genv.find_symbol ge ___stringlit_1 = Some bstr ->
   Genv.find_symbol ge _print_char = Some bpc ->
   Genv.find_funct_ptr ge bpc = Some (Internal print_char_fn) ->
-  cval_rel m (l2v xs) (Vptr lb Ptrofs.zero) ->
+  cval_rel W m (l2v xs) (Vptr lb Ptrofs.zero) ->
   le ! _tl = Some (Vptr lb Ptrofs.zero) ->
   le ! _tag = Some (Vlong (Int64.repr (list_tagZ xs))) ->
   exists le',
@@ -352,7 +359,7 @@ Lemma print_loop_correct: forall xs (ge: genv) bpf bstr bpc lb m le,
       (Sloop (Ssequence (Sifthenelse print_cond Sskip Sbreak) print_loop_body) Sskip)
       (char_trace xs) le' m Out_normal /\ le' ! _l = le ! _l.
 Proof.
-  induction xs as [|a xs' IH]; intros ge bpf bstr bpc lb m le
+  induction xs as [|a xs' IH]; intros W ge bpf bstr bpc lb m le
     Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel Htl Htag.
   - (* nil: tag = 3, condition false, break *)
     exists le. split; [| reflexivity]. eapply exec_Sloop_stop1; [| constructor].
@@ -369,10 +376,10 @@ Proof.
     apply cval_rel_cons_inv in Hrel.
     destruct Hrel as [lb' [xh [xt [Hx [Htag0 [Hhd [Hrh [Htl0 Hrt]]]]]]]].
     inversion Hx; subst lb'.
-    pose proof (char_head_val _ _ _ Hrh) as Hxh. subst xh.
-    destruct (cval_rel_list_ptr _ _ _ Hrt) as [tb Hxt]. subst xt.
-    pose proof (cval_rel_list_tag _ _ _ Hrt) as Httag.
-    destruct (IH ge bpf bstr bpc tb m
+    pose proof (char_head_val _ _ _ _ Hrh) as Hxh. subst xh.
+    destruct (cval_rel_list_ptr _ _ _ _ Hrt) as [tb Hxt]. subst xt.
+    pose proof (cval_rel_list_tag _ _ _ _ Hrt) as Httag.
+    destruct (IH W ge bpf bstr bpc tb m
        (PTree.set _tag (Vlong (Int64.repr (list_tagZ xs')))
          (PTree.set _t'1 (Vlong (Int64.repr (list_tagZ xs')))
            (PTree.set _tl (Vptr tb Ptrofs.zero)
@@ -422,7 +429,7 @@ Proof.
         [eapply eval_Etempvar; apply PTree.gss | apply sc_tvalp_tulong].
 Qed.
 
-Lemma print_tail: forall xs (ge: genv) bpf bstr bpc lb m le,
+Lemma print_tail: forall (W: world) xs (ge: genv) bpf bstr bpc lb m le,
   Genv.find_symbol ge _printf = Some bpf ->
   Genv.find_funct_ptr ge bpf =
     Some (External (EF_external "printf" printf_sig)
@@ -430,7 +437,7 @@ Lemma print_tail: forall xs (ge: genv) bpf bstr bpc lb m le,
   Genv.find_symbol ge ___stringlit_1 = Some bstr ->
   Genv.find_symbol ge _print_char = Some bpc ->
   Genv.find_funct_ptr ge bpc = Some (Internal print_char_fn) ->
-  cval_rel m (l2v xs) (Vptr lb Ptrofs.zero) ->
+  cval_rel W m (l2v xs) (Vptr lb Ptrofs.zero) ->
   le ! _tl = Some (Vptr lb Ptrofs.zero) ->
   le ! _tag = Some (Vlong (Int64.repr (list_tagZ xs))) ->
   le ! _l = Some (Vptr lb Ptrofs.zero) ->
@@ -441,8 +448,8 @@ Lemma print_tail: forall xs (ge: genv) bpf bstr bpc lb m le,
         (Sreturn (Some (Etempvar _l (tptr tvoid)))))
       (char_trace xs) le' m (Out_return (Some (Vptr lb Ptrofs.zero, tptr tvoid))).
 Proof.
-  intros xs ge bpf bstr bpc lb m le Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel Htl Htag Hl.
-  destruct (print_loop_correct xs ge bpf bstr bpc lb m le
+  intros W xs ge bpf bstr bpc lb m le Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel Htl Htag Hl.
+  destruct (print_loop_correct xs W ge bpf bstr bpc lb m le
               Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel Htl Htag) as [le3 [Hwhile Hl3]].
   exists le3.
   rewrite <- (E0_right (char_trace xs)).
@@ -450,7 +457,7 @@ Proof.
   eapply exec_Sreturn_some. eapply eval_Etempvar. rewrite Hl3. exact Hl.
 Qed.
 
-Lemma print_correct: forall (ge: genv) bpf bstr bpc lb m xs,
+Lemma print_correct: forall (W: world) (ge: genv) bpf bstr bpc lb m xs,
   Genv.find_symbol ge _printf = Some bpf ->
   Genv.find_funct_ptr ge bpf =
     Some (External (EF_external "printf" printf_sig)
@@ -458,13 +465,13 @@ Lemma print_correct: forall (ge: genv) bpf bstr bpc lb m xs,
   Genv.find_symbol ge ___stringlit_1 = Some bstr ->
   Genv.find_symbol ge _print_char = Some bpc ->
   Genv.find_funct_ptr ge bpc = Some (Internal print_char_fn) ->
-  cval_rel m (l2v xs) (Vptr lb Ptrofs.zero) ->
+  cval_rel W m (l2v xs) (Vptr lb Ptrofs.zero) ->
   Clight2.eval_funcall ge m (Internal print_char_clightgen.f_print) [Vptr lb Ptrofs.zero]
     (char_trace xs) m (Vptr lb Ptrofs.zero).
 Proof.
-  intros ge bpf bstr bpc lb m xs Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel.
-  pose proof (cval_rel_list_tag _ _ _ Hrel) as Htag0.
-  destruct (print_tail xs ge bpf bstr bpc lb m
+  intros W ge bpf bstr bpc lb m xs Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel.
+  pose proof (cval_rel_list_tag _ _ _ _ Hrel) as Htag0.
+  destruct (print_tail W xs ge bpf bstr bpc lb m
     (PTree.set _tl (Vptr lb Ptrofs.zero)
       (PTree.set _tag (Vlong (Int64.repr (list_tagZ xs)))
         (PTree.set _t'2 (Vlong (Int64.repr (list_tagZ xs)))
@@ -522,12 +529,12 @@ Definition print_prog : Clight.program :=
 
 Definition print_ge : genv := Clight.globalenv print_prog.
 
-Theorem print_program_correct: forall m lb xs,
-  cval_rel m (l2v xs) (Vptr lb Ptrofs.zero) ->
+Theorem print_program_correct: forall (W: world) m lb xs,
+  cval_rel W m (l2v xs) (Vptr lb Ptrofs.zero) ->
   Clight2.eval_funcall print_ge m (Internal print_char_clightgen.f_print)
     [Vptr lb Ptrofs.zero] (char_trace xs) m (Vptr lb Ptrofs.zero).
 Proof.
-  intros m lb xs Hrel.
+  intros W m lb xs Hrel.
   assert (Hpf_sym: exists bpf, Genv.find_symbol print_ge _printf = Some bpf /\
             Genv.find_funct_ptr print_ge bpf =
               Some (External (EF_external "printf" printf_sig)
@@ -541,7 +548,7 @@ Proof.
   destruct Hpf_sym as [bpf [Hpf_sym Hpf_fun]].
   destruct Hpc_sym as [bpc [Hpc_sym Hpc_fun]].
   destruct Hstr as [bstr Hstr].
-  apply (print_correct print_ge bpf bstr bpc lb m xs
+  apply (print_correct W print_ge bpf bstr bpc lb m xs
            Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel).
 Qed.
 

@@ -20,29 +20,37 @@ Section ArrRel.
     S.lookup_type SP.reg "List" = Some [("Nil", []); ("Cons", [elt; "List"])].
   Hypothesis tags_lt: forall t c, (Z.of_nat (tag SP.reg t c) < Int64.modulus)%Z.
 
+  Variable backend: Type.
+  Variable vbackend: S.value -> backend.
+  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable karr: backend.
+  Notation world := (block -> option backend).
+
   Variable inner_uci: S.typename -> S.cname -> constr_impl.
   Variable inner_uei: S.typename -> elim_impl.
-  Variable inner_inv: mem -> S.value -> val -> Prop.
+  Variable inner_inv: world -> mem -> S.value -> val -> Prop.
 
   Variable uei_top: S.typename -> elim_impl.
   Hypothesis uei_top_list: uei_top "List" = LowerClightArray.ccuei SP.reg inner_uei "List".
   Hypothesis uei_top_default:
     forall t, t <> "List" -> uei_top t = inner_uei t.
 
-  Variable inv_top: mem -> S.value -> val -> Prop.
-  Hypothesis inv_top_char: forall m c vs x,
-      inv_top m (S.VConstr "Char" c vs) x
+  Variable inv_top: world -> mem -> S.value -> val -> Prop.
+  Hypothesis inv_top_char: forall (W: world) m c vs x,
+      inv_top W m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
-  Hypothesis inv_top_list: forall m c vs x,
-      inv_top m (S.VConstr "List" c vs) x
-      <-> LowerClightArray.array_inv m (S.VConstr "List" c vs) x.
+  Hypothesis inv_top_list: forall (W: world) m c vs x,
+      inv_top W m (S.VConstr "List" c vs) x
+      <-> LowerClightArray.array_inv backend karr W m (S.VConstr "List" c vs) x.
   Hypothesis inv_top_default:
-    forall m t c vs x, t <> "List" ->
-      inner_inv m (S.VConstr t c vs) x ->
-      inv_top m (S.VConstr t c vs) x.
+    forall (W: world) m t c vs x, t <> "List" ->
+      inner_inv W m (S.VConstr t c vs) x ->
+      inv_top W m (S.VConstr t c vs) x.
 
-  Notation acval_rel := (LowerClightCorrect.val_rel SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top).
-  Notation caelems := (LowerClightArray.caelems SP.reg fenv rge uei_top inv_top (LowerClightDefault.uai SP.program)).
+  Hypothesis vbackend_karr: forall c vs, vbackend (S.VConstr "List" c vs) = karr.
+
+  Notation acval_rel := (LowerClightCorrect.val_rel SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) backend vbackend inv_top).
+  Notation caelems := (LowerClightArray.caelems SP.reg fenv rge backend vbackend uei_top inv_top (LowerClightDefault.uai SP.program)).
 
 Lemma int_add_repr: forall a b, Int.add (Int.repr a) (Int.repr b) = Int.repr (a + b).
 Proof.
@@ -144,13 +152,13 @@ Proof.
   rewrite Int64.unsigned_zero in Heq. lia.
 Qed.
 
-Lemma arel_char_headval: forall m a x,
-  acval_rel m (c2v a) x ->
+Lemma arel_char_headval: forall (W: world) m a x,
+  acval_rel W m (c2v a) x ->
   x = Vlong (Int64.repr (LowerClightChar.charval (c2v a))).
 Proof.
-  intros m a x H. destruct a as [a0 a1 a2 a3 a4 a5 a6 a7]. cbn [c2v] in H.
-  exact (proj1 (inv_top_char m "MkChar" _ x)
-           (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) inv_top m _ _ _ x H)).
+  intros W m a x H. destruct a as [a0 a1 a2 a3 a4 a5 a6 a7]. cbn [c2v] in H.
+  exact (proj1 (inv_top_char W m "MkChar" _ x)
+           (LowerClightCorrect.val_rel_open SP.reg fenv rge uei_top (LowerClightDefault.uai SP.program) backend vbackend inv_top W m _ _ _ x H)).
 Qed.
 
 Lemma list_elems_l2v: forall xs,
@@ -161,19 +169,21 @@ Proof.
   - rewrite IH. reflexivity.
 Qed.
 
-Lemma acval_rel_caelems: forall m xs x,
-  acval_rel m (l2v xs) x ->
+Lemma acval_rel_caelems: forall (W: world) m xs x,
+  acval_rel W m (l2v xs) x ->
   exists b q ys,
     x = Vptr b (Ptrofs.repr q) /\ (0 <= q)%Z /\
     (q + 16 * (Z.of_nat (length xs) + 1) <= Ptrofs.max_unsigned)%Z /\
-    caelems m b q (map c2v xs) ys.
+    caelems W m b q (map c2v xs) ys.
 Proof.
-  intros m xs x H.
-  assert (Hla: LowerClightArray.list_at SP.reg fenv rge uei_top inv_top (LowerClightDefault.uai SP.program) m (l2v xs) x)
-    by (eapply (LowerClightArray.grel_list_inv SP.reg fenv rge Hptr64 elt)
-              with (uai := LowerClightDefault.uai SP.program);
+  intros W m xs x H.
+  assert (Hla: LowerClightArray.list_at SP.reg fenv rge backend karr vbackend uei_top inv_top
+                 (LowerClightDefault.uai SP.program) W m (l2v xs) x)
+    by (eapply (LowerClightArray.grel_list_inv SP.reg fenv rge Hptr64 elt backend karr vbackend
+                  inner_uci inner_uei uei_top uei_top_list inv_top inv_top_list
+                  (LowerClightDefault.uai SP.program));
         eauto using list_elems_l2v).
-  destruct Hla as (b & q & es & ys & Hle & Hx & Hq0 & Hfit & Hae).
+  destruct Hla as (b & q & es & ys & Hown & Hle & Hx & Hq0 & Hfit & Hae).
   rewrite (list_elems_l2v xs) in Hle. injection Hle as Hle. subst es.
   rewrite length_map in Hfit.
   exists b, q, ys. split; [exact Hx|]. split; [exact Hq0|].
@@ -214,7 +224,7 @@ Proof.
   eapply exec_Sseq_1; eauto.
 Qed.
 
-Lemma arr_loop_correct: forall xs (g: genv) bpf bstr bpc b q0 i m le ys,
+Lemma arr_loop_correct: forall xs (W: world) (g: genv) bpf bstr bpc b q0 i m le ys,
   Genv.find_symbol g _printf = Some bpf ->
   Genv.find_funct_ptr g bpf =
     Some (External (EF_external "printf" printf_sig)
@@ -226,14 +236,14 @@ Lemma arr_loop_correct: forall xs (g: genv) bpf bstr bpc b q0 i m le ys,
   le ! _i = Some (Vint (Int.repr i)) ->
   (0 <= q0)%Z ->
   (0 <= i)%Z ->
-  caelems m b (q0 + 8 * i) (map c2v xs) ys ->
+  caelems W m b (q0 + 8 * i) (map c2v xs) ys ->
   (q0 + 8 * i + 16 * Z.of_nat (length xs) + 16 <= Ptrofs.max_unsigned)%Z ->
   (i + 2 * Z.of_nat (length xs) + 2 <= Int.max_signed)%Z ->
   exists le',
     Clight2.exec_stmt g empty_env le m (Sloop arr_loop_body arr_loop_incr)
       (char_trace xs) le' m Out_normal /\ le' ! _l = le ! _l.
 Proof.
-  induction xs as [|a xs' IH]; intros g bpf bstr bpc b q0 i m le ys
+  induction xs as [|a xs' IH]; intros W g bpf bstr bpc b q0 i m le ys
     Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hcont Hi Hq0 Hi0 Hcae Hfit Hint.
   - cbn [map] in Hcae. cbn [length] in Hfit, Hint.
     inversion Hcae as [q0' Hnil Hcur0|]; subst.
@@ -255,7 +265,7 @@ Proof.
       * cbn [typeof]. apply bool_val_long_false.
       * apply exec_Sbreak.
   - cbn [map] in Hcae. inversion Hcae as [|q' e' es' x' xs'' Hhd Hcur Har Htail]; subst.
-    pose proof (arel_char_headval _ _ _ Har) as Hxv. subst x'.
+    pose proof (arel_char_headval _ _ _ _ Har) as Hxv. subst x'.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HImod: Int64.modulus = 18446744073709551616%Z) by reflexivity.
     assert (HMint: Mptr = Mint64) by reflexivity.
@@ -266,7 +276,7 @@ Proof.
     pose (le3 := PTree.set _i (Vint (Int.repr (i + 2)))
                    (PTree.set _t'1 (Vlong (Int64.repr (LowerClightChar.charval (c2v a))))
                      (PTree.set _t'2 (Vlong (Int64.repr (Z.of_nat (S (length xs'))))) le))).
-    destruct (IH g bpf bstr bpc b q0 (i + 2) m le3 xs''
+    destruct (IH W g bpf bstr bpc b q0 (i + 2) m le3 xs''
                 Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun
                 ltac:(unfold le3; rewrite !PTree.gso by discriminate; exact Hcont)
                 ltac:(unfold le3; apply PTree.gss)
@@ -324,7 +334,7 @@ Proof.
     + cbn [set_opttemp]. exact Hloop'.
 Qed.
 
-Lemma arr_print_correct: forall (g: genv) bpf bstr bpc lb m xs,
+Lemma arr_print_correct: forall (W: world) (g: genv) bpf bstr bpc lb m xs,
   Genv.find_symbol g _printf = Some bpf ->
   Genv.find_funct_ptr g bpf =
     Some (External (EF_external "printf" printf_sig)
@@ -332,13 +342,13 @@ Lemma arr_print_correct: forall (g: genv) bpf bstr bpc lb m xs,
   Genv.find_symbol g ___stringlit_1 = Some bstr ->
   Genv.find_symbol g _print_char = Some bpc ->
   Genv.find_funct_ptr g bpc = Some (Internal print_char_fn) ->
-  acval_rel m (l2v xs) (Vptr lb Ptrofs.zero) ->
+  acval_rel W m (l2v xs) (Vptr lb Ptrofs.zero) ->
   (2 * Z.of_nat (length xs) + 2 <= Int.max_signed)%Z ->
   Clight2.eval_funcall g m (Internal f_print) [Vptr lb Ptrofs.zero]
     (char_trace xs) m (Vptr lb Ptrofs.zero).
 Proof.
-  intros g bpf bstr bpc lb m xs Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel Hint.
-  destruct (acval_rel_caelems m xs _ Hrel) as [b [q [ys [Heq [Hq0 [Hfit Hcae]]]]]].
+  intros W g bpf bstr bpc lb m xs Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel Hint.
+  destruct (acval_rel_caelems W m xs _ Hrel) as [b [q [ys [Heq [Hq0 [Hfit Hcae]]]]]].
   injection Heq as Hb Hoff. subst b.
   pose proof (Nat2Z.is_nonneg (length xs)) as Hnn.
   assert (Hqle: (q <= Ptrofs.max_unsigned)%Z) by lia.
@@ -347,7 +357,7 @@ Proof.
     rewrite Ptrofs.unsigned_zero in Hu.
     rewrite Ptrofs.unsigned_repr in Hu by lia. lia. }
   subst q.
-  destruct (arr_loop_correct xs g bpf bstr bpc lb 0 0 m
+  destruct (arr_loop_correct xs W g bpf bstr bpc lb 0 0 m
               (PTree.set _i (Vint (Int.repr 0))
                 (PTree.set _content (Vptr lb Ptrofs.zero)
                   (PTree.set _l (Vptr lb Ptrofs.zero)
@@ -398,13 +408,13 @@ Definition arr_print_prog : Clight.program :=
 
 Definition arr_print_ge : genv := Clight.globalenv arr_print_prog.
 
-Theorem arr_print_program_correct: forall m lb xs,
-  acval_rel m (l2v xs) (Vptr lb Ptrofs.zero) ->
+Theorem arr_print_program_correct: forall (W: world) m lb xs,
+  acval_rel W m (l2v xs) (Vptr lb Ptrofs.zero) ->
   (2 * Z.of_nat (length xs) + 2 <= Int.max_signed)%Z ->
   Clight2.eval_funcall arr_print_ge m (Internal f_print)
     [Vptr lb Ptrofs.zero] (char_trace xs) m (Vptr lb Ptrofs.zero).
 Proof.
-  intros m lb xs Hrel Hint.
+  intros W m lb xs Hrel Hint.
   assert (Hpf: exists bpf, Genv.find_symbol arr_print_ge _printf = Some bpf /\
             Genv.find_funct_ptr arr_print_ge bpf =
               Some (External (EF_external "printf" printf_sig)
@@ -418,7 +428,7 @@ Proof.
   destruct Hpf as [bpf [Hpf_sym Hpf_fun]].
   destruct Hpc as [bpc [Hpc_sym Hpc_fun]].
   destruct Hstr as [bstr Hstr].
-  apply (arr_print_correct arr_print_ge bpf bstr bpc lb m xs
+  apply (arr_print_correct W arr_print_ge bpf bstr bpc lb m xs
            Hpf_sym Hpf_fun Hstr Hpc_sym Hpc_fun Hrel Hint).
 Qed.
 

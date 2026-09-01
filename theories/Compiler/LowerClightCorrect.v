@@ -15,6 +15,9 @@ Hint Constructors exec_stmt: lower_clight.
 Hint Constructors eval_expr eval_lvalue: lower_clight.
 Hint Resolve Ple_refl: lower_clight.
 
+Definition wext {B} (W W': block -> option B): Prop :=
+  forall b k, W b = Some k -> W' b = Some k.
+
 Definition mem_incr (m m': mem): Prop :=
   forall chunk b ofs v,
     Mem.load chunk m b ofs = Some v ->
@@ -157,7 +160,90 @@ Section Correctness.
   Variable uei: S.typename -> elim_impl.
   Variable uti: thunk_impl.
   Variable uai: apply_impl.
-  Variable inv: mem -> S.value -> val -> Prop.
+  
+  Variable backend: Type.
+  Variable vbackend: S.value -> backend.
+  Hypothesis backend_dec: forall k1 k2: backend, {k1 = k2} + {k1 <> k2}.
+  Notation world := (block -> option backend).
+  (* Definition world (b: backend) := mem -> Prop. *)
+
+  Variable wf_extra: world -> mem -> Prop.
+
+  Definition wf_world (W: world) (m: mem): Prop :=
+    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ wf_extra W m.
+
+  Definition wle (W: world) (m: mem) (W': world) (m': mem): Prop :=
+    wext W W' /\ Mem.unchanged_on (fun b _ => W b <> None) m m'.
+
+  Lemma wle_nil: forall W m, wle W m W m.
+  Proof.
+    intros W m. split; [intros b k H; exact H | apply Mem.unchanged_on_refl].
+  Qed.
+  Hint Resolve wle_nil: lower_clight.
+
+  Lemma wle_trans: forall W1 m1 W2 m2 W3 m3,
+      wle W1 m1 W2 m2 -> wle W2 m2 W3 m3 -> wle W1 m1 W3 m3.
+  Proof.
+    intros W1 m1 W2 m2 W3 m3 [Hx1 Hu1] [Hx2 Hu2].
+    split; [intros b k H; apply Hx2; apply Hx1; exact H|].
+    eapply Mem.unchanged_on_trans; [exact Hu1|].
+    eapply Mem.unchanged_on_implies; [exact Hu2|].
+    intros b ofs Hb _.
+    destruct (W1 b) eqn:E; [| congruence].
+    erewrite Hx1 by exact E. discriminate.
+  Qed.
+
+  Hypothesis wf_extra_stable: forall W m W' m',
+      wf_extra W m -> wle W m W' m' -> wf_extra W' m'.
+
+  Lemma wf_world_step: forall W m W' m',
+      (forall b, W' b <> None -> Plt b (Mem.nextblock m')) ->
+      wf_world W m -> wle W m W' m' -> wf_world W' m'.
+  Proof.
+    intros W m W' m' Hnb [_ Hx] Hw. split; [exact Hnb | eapply wf_extra_stable; eassumption].
+  Qed.
+
+  Lemma wf_world_blocks: forall W m,
+      wf_world W m -> forall b, W b <> None -> Plt b (Mem.nextblock m).
+  Proof. intros W m [H _]; exact H. Qed.
+
+  Definition wlek (k: backend) (W: world) (m: mem) (W': world) (m': mem): Prop :=
+    wext W W' /\ Mem.unchanged_on (fun b _ => W b = Some k) m m'.
+
+  Lemma wlek_nil: forall k W m, wlek k W m W m.
+  Proof.
+    intros k W m. split; [intros b k0 H; exact H | apply Mem.unchanged_on_refl].
+  Qed.
+  Hint Resolve wlek_nil: lower_clight.
+
+  Lemma wlek_trans: forall k W1 m1 W2 m2 W3 m3,
+      wlek k W1 m1 W2 m2 -> wlek k W2 m2 W3 m3 -> wlek k W1 m1 W3 m3.
+  Proof.
+    intros k W1 m1 W2 m2 W3 m3 [Hx1 Hu1] [Hx2 Hu2].
+    split; [intros b k0 H; apply Hx2; apply Hx1; exact H|].
+    eapply Mem.unchanged_on_trans; [exact Hu1|].
+    eapply Mem.unchanged_on_implies; [exact Hu2|].
+    intros b ofs Hb _. exact (Hx1 b k Hb).
+  Qed.
+
+  Lemma wle_wlek: forall k W m W' m', wle W m W' m' -> wlek k W m W' m'.
+  Proof.
+    intros k W m W' m' [Hx Hu]. split; [exact Hx|].
+    eapply Mem.unchanged_on_implies; [exact Hu|].
+    intros b ofs Hb _. congruence.
+  Qed.
+  Hint Resolve wle_wlek: lower_clight.
+
+  Lemma clause_trans: forall (k: backend) (P: world -> mem -> Prop) W m W' m',
+      (forall W2 m2, wlek k W m W2 m2 -> P W2 m2) ->
+      wlek k W m W' m' ->
+      forall W2 m2, wlek k W' m' W2 m2 -> P W2 m2.
+  Proof.
+    intros k P W m W' m' HP Hw W2 m2 H2.
+    apply HP. eapply wlek_trans; [exact Hw | exact H2].
+  Qed.
+
+  Variable inv: world -> mem -> S.value -> val -> Prop.
   Variable custom_funs: list (S.var * custom_impl).
 
   Ltac splits := repeat match goal with |- _ /\ _ => split end.
@@ -261,7 +347,7 @@ Section Correctness.
          end): lower_clight.
 
   Definition elim_hit (t: S.typename) (c: S.cname) (n: nat)
-    (m: mem) (x: val) (P: list val -> Prop): Prop :=
+    (m: mem) (x: val) (ws: list val): Prop :=
     forall nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le,
       (* [sbody] is the statement generated for the eliminator, and
          the result lives in [res_e]. *)
@@ -277,12 +363,10 @@ Section Correctness.
       NoDup (map snd binds) ->
       (forall i, In i (map snd binds) -> Plt i (gen_next g)) ->
       Ple nbody (gen_next g) ->
-      exists ws le0,
-        (* [P] here is going to be instantiated with [val_rel] later. *)
-        P ws /\
-          (* Reading the new [tempenv], we get the values in [ws]: morally those are
+      exists le0,
+        (* Reading the new [tempenv], we get the values in [ws]: morally those are
            going to be the parameters of the constructor. *)
-          Forall2 (fun b w => le0 ! (snd b) = Some w) binds ws /\
+        Forall2 (fun b w => le0 ! (snd b) = Some w) binds ws /\
           (* Other variables previously bound are unchanged.  *)  
           (forall j, ~ In j (map snd binds) -> Plt j (gen_next g) -> le0 ! j = le ! j) /\
           (* [sb] is the branch taken: if evaluating it in [le0] results in [le'] and [m'],
@@ -338,7 +422,7 @@ Section Correctness.
         has_call id ty args m m' res.
 
   Definition apply_hit (f: S.var) (j: nat) (m: mem) (x: val)
-    (P: list val -> Prop): Prop :=
+    (ws: list val): Prop :=
     exists fid nf,
       fenv f = Some (fid, nf) /\
       forall k_e exs argvals g sp pe g' le,
@@ -348,106 +432,218 @@ Section Correctness.
         Forall (fun e => exists i, e = Etempvar i tvalp /\ Plt i (gen_next g)) exs ->
         Forall (fun w => val_casted w tvalp) argvals ->
         (j + Datatypes.length exs)%nat = nf ->
-        exists ws,
-          P ws /\
-          Datatypes.length ws = j /\
-          (forall m' vres,
-              has_call fid (ty_fn_n nf) (ws ++ argvals) m m' vres ->
-              exists le'',
-                Clight2.exec_stmt ge empty_env le m sp E0 le'' m' Out_normal /\
-                eval_expr ge empty_env le'' m' pe vres /\
-                le_incr (gen_next g) le le'').
+        forall m' vres,
+          has_call fid (ty_fn_n nf) (ws ++ argvals) m m' vres ->
+          exists le'',
+            Clight2.exec_stmt ge empty_env le m sp E0 le'' m' Out_normal /\
+            eval_expr ge empty_env le'' m' pe vres /\
+            le_incr (gen_next g) le le''.
 
   (* The value relation for the correctness theorem *)
-  Inductive val_rel: mem -> S.value -> val -> Prop :=
-  | vr_constr: forall m t c vs x,
+  Inductive val_rel: world -> mem -> S.value -> val -> Prop :=
+  | vr_constr: forall W m t c vs x ws,
       val_casted x tvalp ->
       (* This is the invariant that is carried along, given by the
          specific instantiation. *)
-      (forall m', mem_incr m m' -> inv m' (S.VConstr t c vs) x) ->
+      (forall W' m', wlek (vbackend (S.VConstr t c vs)) W m W' m' ->
+          inv W' m' (S.VConstr t c vs) x) ->
+      (* The fields are related here and now: they travel on their own. *)
+      Forall2 (val_rel W m) vs ws ->
       (* Behavioral description of the values *)
-      (forall m',
-          mem_incr m m' ->
-          elim_hit t c (Datatypes.length vs) m' x
-            (Forall2 (val_rel m') vs)) ->
-      (forall m', mem_incr m m' ->
+      (forall W' m',
+          wlek (vbackend (S.VConstr t c vs)) W m W' m' ->
+          elim_hit t c (Datatypes.length vs) m' x ws) ->
+      (forall W' m', wlek (vbackend (S.VConstr t c vs)) W m W' m' ->
                   elim_miss t c m' x) ->
-      val_rel m (S.VConstr t c vs) x
-  | vr_thunk: forall m f vs x,
+      val_rel W m (S.VConstr t c vs) x
+  | vr_thunk: forall W m f vs x ws,
       val_casted x tvalp ->
-      (forall m', mem_incr m m' ->
-                  apply_hit f (Datatypes.length vs) m' x (Forall2 (val_rel m') vs)) ->
-      val_rel m (S.VThunk f vs) x.
+      Forall2 (val_rel W m) vs ws ->
+      (forall W' m',
+          wlek (vbackend (S.VThunk f vs)) W m W' m' ->
+          apply_hit f (Datatypes.length vs) m' x ws) ->
+      val_rel W m (S.VThunk f vs) x.
 
-  Lemma val_rel_incr: forall m v x,
-      val_rel m v x ->
-      forall m',
-        mem_incr m m' ->
-        val_rel m' v x.
+  Lemma Forall2_mono_Forall:
+    forall (A B: Type) (P: A -> Prop) (R R': A -> B -> Prop) l l',
+      Forall P l ->
+      Forall2 R l l' ->
+      (forall a b, P a -> R a b -> R' a b) ->
+      Forall2 R' l l'.
   Proof.
-    intros * H. inv H; intros; constructor; eauto using mem_incr_trans.
+    intros A B P R R' l l' HP. revert l'.
+    induction HP as [|a l Ha Hl IH]; intros l' H2 Himp; inv H2; constructor; eauto.
+  Qed.
+
+  Lemma val_rel_incr: forall W m v x,
+      val_rel W m v x ->
+      forall W' m',
+        wle W m W' m' ->
+        val_rel W' m' v x.
+  Proof.
+    intros W m v; revert W m.
+    induction v as [t c args IH | f args IH] using S.value_ind_strong;
+      intros W m x H W' m' Hw; inv H;
+      [eapply vr_constr | eapply vr_thunk];
+      solve [ assumption
+            | eapply clause_trans; [eassumption | apply wle_wlek; exact Hw]
+            | eapply Forall2_mono_Forall;
+              [exact IH | eassumption | intros a b Ha Hb; eauto] ].
   Qed.
   Hint Resolve val_rel_incr: lower_clight.
 
-  Lemma val_rel_casted: forall m v x,
-      val_rel m v x -> val_casted x tvalp.
+  Definition wpres (W: world) (m: mem) (W': world) (m': mem): Prop :=
+    wext W W' /\ forall v x, val_rel W m v x -> val_rel W' m' v x.
+
+  Lemma wpres_nil: forall W m, wpres W m W m.
+  Proof.
+    intros W m. split; [intros b k H; exact H | intros v x H; exact H].
+  Qed.
+
+  Hint Resolve wpres_nil: lower_clight.
+
+  Lemma wpres_trans: forall W1 m1 W2 m2 W3 m3,
+      wpres W1 m1 W2 m2 -> wpres W2 m2 W3 m3 -> wpres W1 m1 W3 m3.
+  Proof.
+    intros W1 m1 W2 m2 W3 m3 [Hx1 Hp1] [Hx2 Hp2].
+    split.
+    - intros b k H. apply Hx2. apply Hx1. exact H.
+    - intros v x H. apply Hp2. apply Hp1. exact H.
+  Qed.
+
+  Lemma wle_wpres: forall W m W' m', wle W m W' m' -> wpres W m W' m'.
+  Proof.
+    intros W m W' m' Hw. split.
+    - destruct Hw as [Hx _]. exact Hx.
+    - intros v x Hr. eapply val_rel_incr; [exact Hr | exact Hw].
+  Qed.
+
+  Lemma wpres_val_rel: forall W m W' m' v x,
+      wpres W m W' m' -> val_rel W m v x -> val_rel W' m' v x.
+  Proof. intros W m W' m' v x [_ H] Hr. apply H; exact Hr. Qed.
+
+  Hint Resolve wle_wpres wpres_val_rel: lower_clight.
+
+  Lemma val_rel_casted: forall W m v x,
+      val_rel W m v x -> val_casted x tvalp.
   Proof.
     intros * H; inv H; auto.
   Qed.
   Hint Resolve val_rel_casted: lower_clight.
 
-  Lemma val_rel_open: forall m t c vs x,
-      val_rel m (S.VConstr t c vs) x -> inv m (S.VConstr t c vs) x.
-  Proof.
-    intros * H; inv H; auto using mem_incr_refl.
-  Qed.
-  Hint Resolve val_rel_open: lower_clight.
-
-  Lemma val_rel_inv: forall m t c vs x,
-      val_rel m (S.VConstr t c vs) x ->
-      (forall m', mem_incr m m' -> elim_hit t c (Datatypes.length vs) m' x (Forall2 (val_rel m') vs)) /\
-        (forall m', mem_incr m m' -> elim_miss t c m' x).
-  Proof.
-    intros * H; inv H; split; auto.
-  Qed.
-
-  Lemma val_rel_hit: forall m t c vs x,
-      val_rel m (S.VConstr t c vs) x ->
-      forall m', mem_incr m m' ->
-            elim_hit t c (Datatypes.length vs) m' x (Forall2 (val_rel m') vs).
-  Proof.
-    eapply val_rel_inv; eauto.
-  Qed.
-
-  Lemma val_rel_miss: forall m t c vs x,
-      val_rel m (S.VConstr t c vs) x ->
-      forall m', mem_incr m m' -> elim_miss t c m' x.
-  Proof.
-    eapply val_rel_inv; eauto.
-  Qed.
-
-  Lemma val_rel_apply: forall m f vs x,
-      val_rel m (S.VThunk f vs) x ->
-      forall m', mem_incr m m' ->
-            apply_hit f (Datatypes.length vs) m' x (Forall2 (val_rel m') vs).
+  Lemma val_rel_invc: forall W m t c vs x,
+      val_rel W m (S.VConstr t c vs) x ->
+      forall W' m', wlek (vbackend (S.VConstr t c vs)) W m W' m' ->
+            inv W' m' (S.VConstr t c vs) x.
   Proof.
     intros * H; inv H; auto.
   Qed.
 
+  Lemma val_rel_open: forall W m t c vs x,
+      val_rel W m (S.VConstr t c vs) x -> inv W m (S.VConstr t c vs) x.
+  Proof.
+    intros * H; inv H; auto using wlek_nil.
+  Qed.
+  Hint Resolve val_rel_open: lower_clight.
+
+  Lemma val_rel_hit: forall W m t c vs x,
+      val_rel W m (S.VConstr t c vs) x ->
+      exists ws,
+        Forall2 (val_rel W m) vs ws /\
+        forall W' m', wlek (vbackend (S.VConstr t c vs)) W m W' m' ->
+              elim_hit t c (Datatypes.length vs) m' x ws.
+  Proof.
+    intros * H; inv H; eexists; split; eauto.
+  Qed.
+
+  Lemma val_rel_miss: forall W m t c vs x,
+      val_rel W m (S.VConstr t c vs) x ->
+      forall W' m', wlek (vbackend (S.VConstr t c vs)) W m W' m' -> elim_miss t c m' x.
+  Proof.
+    intros * H; inv H; auto.
+  Qed.
+
+  Lemma val_rel_apply: forall W m f vs x,
+      val_rel W m (S.VThunk f vs) x ->
+      exists ws,
+        Forall2 (val_rel W m) vs ws /\
+        forall W' m', wlek (vbackend (S.VThunk f vs)) W m W' m' ->
+              apply_hit f (Datatypes.length vs) m' x ws.
+  Proof.
+    intros * H; inv H; eexists; split; eauto.
+  Qed.
+
+  Lemma wpres_step: forall (k: backend) W m W' m',
+      wext W W' ->
+      (forall k0, k0 <> k -> wlek k0 W m W' m') ->
+      (forall t c vs x ws,
+          vbackend (S.VConstr t c vs) = k ->
+          (forall W2 m2, wlek k W m W2 m2 -> inv W2 m2 (S.VConstr t c vs) x) ->
+          (forall W2 m2, wlek k W m W2 m2 -> elim_hit t c (Datatypes.length vs) m2 x ws) ->
+          (forall W2 m2, wlek k W m W2 m2 -> elim_miss t c m2 x) ->
+          (forall W2 m2, wlek k W' m' W2 m2 -> inv W2 m2 (S.VConstr t c vs) x) /\
+          (forall W2 m2, wlek k W' m' W2 m2 -> elim_hit t c (Datatypes.length vs) m2 x ws) /\
+          (forall W2 m2, wlek k W' m' W2 m2 -> elim_miss t c m2 x)) ->
+      (forall f vs x ws,
+          vbackend (S.VThunk f vs) = k ->
+          (forall W2 m2, wlek k W m W2 m2 -> apply_hit f (Datatypes.length vs) m2 x ws) ->
+          (forall W2 m2, wlek k W' m' W2 m2 -> apply_hit f (Datatypes.length vs) m2 x ws)) ->
+      wpres W m W' m'.
+  Proof.
+    intros k W m W' m' Hx Hother Hpc Hpa.
+    split; [exact Hx|].
+    intros v.
+    induction v as [t c args IH | f args IH] using S.value_ind_strong; intros x Hr.
+    - destruct (val_rel_hit _ _ _ _ _ _ Hr) as (ws & Hfields & Hhit0).
+      pose proof (val_rel_miss _ _ _ _ _ _ Hr) as Hmiss0.
+      pose proof (val_rel_invc _ _ _ _ _ _ Hr) as Hinv0.
+      pose proof (val_rel_casted _ _ _ _ Hr) as Hcast.
+      assert (Hfields': Forall2 (val_rel W' m') args ws)
+        by (eapply Forall2_mono_Forall; [exact IH | exact Hfields | intros a b Ha Hb; eauto]).
+      destruct (backend_dec (vbackend (S.VConstr t c args)) k) as [Heq|Hne].
+      + rewrite Heq in Hinv0, Hhit0, Hmiss0.
+        destruct (Hpc t c args x ws Heq Hinv0 Hhit0 Hmiss0) as (Hi & Hh & Hm).
+        eapply vr_constr with (ws := ws);
+          [ exact Hcast | rewrite Heq; exact Hi | exact Hfields'
+          | rewrite Heq; exact Hh | rewrite Heq; exact Hm ].
+      + pose proof (Hother _ Hne) as Hw.
+        eapply vr_constr with (ws := ws);
+          [ exact Hcast
+          | eapply clause_trans; [exact Hinv0 | exact Hw]
+          | exact Hfields'
+          | eapply clause_trans; [exact Hhit0 | exact Hw]
+          | eapply clause_trans; [exact Hmiss0 | exact Hw] ].
+    - destruct (val_rel_apply _ _ _ _ _ Hr) as (ws & Hfields & Happ0).
+      pose proof (val_rel_casted _ _ _ _ Hr) as Hcast.
+      assert (Hfields': Forall2 (val_rel W' m') args ws)
+        by (eapply Forall2_mono_Forall; [exact IH | exact Hfields | intros a b Ha Hb; eauto]).
+      destruct (backend_dec (vbackend (S.VThunk f args)) k) as [Heq|Hne].
+      + rewrite Heq in Happ0.
+        eapply vr_thunk with (ws := ws);
+          [ exact Hcast | exact Hfields'
+          | rewrite Heq; exact (Hpa f args x ws Heq Happ0) ].
+      + pose proof (Hother _ Hne) as Hw.
+        eapply vr_thunk with (ws := ws);
+          [ exact Hcast | exact Hfields'
+          | eapply clause_trans; [exact Happ0 | exact Hw] ].
+  Qed.
+
   (* Environments are related when their content is pointwise related. *)
-  Definition env_rel (rho: venv) (sigma: S.env) (le: temp_env) (m: mem): Prop :=
+  Definition env_rel (rho: venv) (sigma: S.env) (le: temp_env)
+                     (W: world) (m: mem): Prop :=
     forall x v,
       S.lookup sigma x = Some v ->
       exists i vx,
         lookup_venv rho x = Some i /\
           le ! i = Some vx /\
-          val_rel m v vx.
+          val_rel W m v vx.
 
   Hypothesis uci_correct:
     forall t c exs g s re g',
       mon_ok (uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
-      forall le m vs xs,
+      forall le W m vs xs,
+        wf_world W m ->
         (* Evaluating all arguments [exs] results in [xs]. *)
         Forall2 (fun e x =>
                    typeof e = tvalp /\
@@ -455,18 +651,19 @@ Section Correctness.
                                     mem_incr m m2 ->
                                     eval_expr ge empty_env le2 m2 e x) exs xs ->
         (* And these [xs] are related to the source values [vs]. *)
-        Forall2 (val_rel m) vs xs -> 
+        Forall2 (val_rel W m) vs xs -> 
         forall argtypes,
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
           (* Allocation allowed *)
           alloc_ok t c vs ->
-          exists le' m' x,
+          exists le' W' m' x,
             Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-              mem_incr m m' /\
+              wpres W m W' m' /\
+              wf_world W' m' /\
               eval_expr ge empty_env le' m' re x /\
-              val_rel m' (S.VConstr t c vs) x /\
+              val_rel W' m' (S.VConstr t c vs) x /\
               Ple (gen_next g) (gen_next g') /\
               le_incr (gen_next g) le le' /\
               (exists ri: ident, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
@@ -480,23 +677,25 @@ Section Correctness.
     forall f exs g s te g',
       mon_ok (uti f exs g) (s, te) g' ->
       (Z.of_nat (Datatypes.length exs) + 1 <= Int.max_signed)%Z ->
-      forall le m vs xs,
+      forall le W m vs xs,
+        wf_world W m ->
         Forall2 (fun e x =>
                    typeof e = tvalp /\
                      forall le2 m2, le_incr (gen_next g) le le2 ->
                                     mem_incr m m2 ->
                                     eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (val_rel m) vs xs ->
+        Forall2 (val_rel W m) vs xs ->
         forall params body tlab,
           S.lookup_fun Phi f = Some (params, body, tlab) ->
           (Datatypes.length vs <= Datatypes.length params)%nat ->
           Forall (S.wf_value reg) vs ->
           alloc_ok_thunk f vs ->
-          exists le' m' x,
+          exists le' W' m' x,
             Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-              mem_incr m m' /\
+              wpres W m W' m' /\
+              wf_world W' m' /\
               eval_expr ge empty_env le' m' te x /\
-              val_rel m' (S.VThunk f vs) x /\
+              val_rel W' m' (S.VThunk f vs) x /\
               Ple (gen_next g) (gen_next g') /\
               le_incr (gen_next g) le le' /\
               (exists ri: ident, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
@@ -516,16 +715,18 @@ Section Correctness.
   (* The simulation theorem we prove for the compilation of
      a single expression. *)
   Definition sim (sigma: S.env) (e: S.exp) (v: S.value): Prop :=
-    forall rho le m s re g g',
-      env_rel rho sigma le m ->
+    forall rho le W m s re g g',
+      env_rel rho sigma le W m ->
+      wf_world W m ->
       venv_below rho (gen_next g) ->
       mon_ok (lower_exp fenv uci uei uti uai rho e g) (s, re) g' ->
-      exists le' m' vx,
+      exists le' W' m' vx,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
+          wpres W m W' m' /\
+          wf_world W' m' /\
           eval_expr ge empty_env le' m' re vx /\
-          val_rel m' v vx /\
-          env_rel rho sigma le' m' /\
+          val_rel W' m' v vx /\
+          env_rel rho sigma le' W' m' /\
           Ple (gen_next g) (gen_next g') /\
           le_incr (gen_next g) le le' /\
           (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
@@ -535,23 +736,24 @@ Section Correctness.
       S.eval reg alloc_ok alloc_ok_thunk Phi sigma (S.Var x) v ->
       sim sigma (S.Var x) v.
   Proof.
-    intros * EVAL rho le m s re g g' ENV BELOW LOW.
+    intros * EVAL rho le W m s re g g' ENV WFW BELOW LOW.
     inv EVAL. exploit ENV; eauto.
     intros (i & vx & LK_VENV & LE_I & V_VX).
     simpl in LOW.
     rewrite LK_VENV in LOW. monadInv LOW.
-    eauto 16 with lower_clight.
+    exists le, W, m, vx.
+    splits; eauto with lower_clight.
   Qed.
   Hint Resolve forward_sim_Var: lower_clight.
 
   
   Lemma env_rel_preserved:
-    forall rho p sigma le1 le2 m1 m2,
+    forall rho p sigma le1 le2 W1 m1 W2 m2,
       le_incr p le1 le2 ->
       venv_below rho p ->
-      mem_incr m1 m2 ->
-      env_rel rho sigma le1 m1 ->
-      env_rel rho sigma le2 m2.
+      wpres W1 m1 W2 m2 ->
+      env_rel rho sigma le1 W1 m1 ->
+      env_rel rho sigma le2 W2 m2.
   Proof.
     intros * LE_INCR BELOW1 INCR1 ENV1 x v LK.
     exploit ENV1; eauto.
@@ -576,18 +778,18 @@ Section Correctness.
       sim (S.ECons x v1 sigma) e2 v ->
       sim sigma (S.Let x e1 e2) v.
   Proof.
-    intros sigma x e1 e2 v1 v IH1 IH2 rho le m s re g g' ENV BELOW LOW.
+    intros sigma x e1 e2 v1 v IH1 IH2 rho le W m s re g g' ENV WFW BELOW LOW.
     simpl in LOW.
     monadInv LOW. monadInv LOW. monadInv LOW. monadInv LOW. monadInv EQ0.
     rename g0 into g1.
     exploit IH1; eauto.
-    intros (le1 & m1 & vx1 & EXEC1 & INCR1 & EVAL1 & R1
+    intros (le1 & W1 & m1 & vx1 & EXEC1 & INCR1 & WFW1 & EVAL1 & R1
             & ENV1 & PLE1 & LE_INCR1 & (ri & ? & PLT1)).
     subst.
     set (g2 := mkgenerator (Pos.succ (gen_next g1)) ((gen_next g1, tvalp) :: gen_trail g1)) in *.
     assert (g2_next: gen_next g2 = Pos.succ (gen_next g1)) by (unfold g2; reflexivity).
     assert (ENV2: env_rel ((x, gen_next g1) :: rho) (S.ECons x v1 sigma)
-                    (PTree.set (gen_next g1) vx1 le1) m1).
+                    (PTree.set (gen_next g1) vx1 le1) W1 m1).
     { intros y w Hlook. simpl in Hlook.
       destruct (String.eqb y x) eqn:Eyx.
       - inversion Hlook; subst w.
@@ -606,11 +808,14 @@ Section Correctness.
       - pose proof (BELOW y j Hlook) as Hj.
         solve_ple_plt. }
     exploit IH2; eauto.
-    intros (le2 & m2 & vx2 & EXEC2 & INCR2 & EVAL2 & R2 & ENV2' & PLE2 & LE_INCR2 & (ri' & ? & PLT2)).
+    intros (le2 & W2 & m2 & vx2 & EXEC2 & INCR2 & WFW2 & EVAL2 & R2 & ENV2' & PLE2 & LE_INCR2 & (ri' & ? & PLT2)).
     subst. rewrite g2_next in *.
-    eexists; eexists; eexists.
+    exists le2, W2, m2, vx2.
     splits;
-      eauto using mem_incr_trans with lower_clight.
+      eauto using wpres_trans with lower_clight.
+    eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+      [ eauto with lower_clight
+      | exact BELOW | exact INCR2 | exact ENV1 ].
   Qed.
   Hint Resolve forward_sim_Let: lower_clight.
 
@@ -670,15 +875,15 @@ Section Correctness.
   Lemma bind_params_correct:
     forall xs g params rho g',
       mon_ok (bind_params_aux xs g) (params, rho) g' ->
-      forall vs vals le0 m,
-        Forall2 (val_rel m) vs vals ->
+      forall vs vals le0 W m,
+        Forall2 (val_rel W m) vs vals ->
         Datatypes.length xs = Datatypes.length vs ->
         exists le2,
           bind_parameter_temps params vals le0 = Some le2 /\
-            env_rel rho (S.extend_env_list S.ENil (map fst xs) vs) le2 m.
+            env_rel rho (S.extend_env_list S.ENil (map fst xs) vs) le2 W m.
   Proof.
     induction xs as [|[x ot] rest IH];
-      intros g params rho g' BIND vs vals le0 m RELS LEN; simpl in BIND.
+      intros g params rho g' BIND vs vals le0 W m RELS LEN; simpl in BIND.
     - monadInv BIND.
       destruct vs as [|? ?]; [|simpl in LEN; discriminate]. inv RELS.
       eexists; split; simpl; eauto.
@@ -739,38 +944,39 @@ Section Correctness.
   Qed.
 
   Lemma forward_sim_funcall:
-    forall f xs body tlab vs v m vals fid n,
+    forall f xs body tlab vs v W m vals fid n,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       Datatypes.length xs = Datatypes.length vs ->
       sim (S.extend_env_list S.ENil (map fst xs) vs) body v ->
-      Forall2 (val_rel m) vs vals ->
+      Forall2 (val_rel W m) vs vals ->
+      wf_world W m ->
       fenv f = Some (fid, n) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = None ->
-      exists m' vres,
+      exists W' m' vres,
         has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
-          mem_incr m m' /\ val_rel m' v vres.
+          wpres W m W' m' /\ wf_world W' m' /\ val_rel W' m' v vres.
   Proof.
-    intros f xs body tlab vs v m vals fid n Hlk Hlen IHbody Hvr Ef Ecustom.
+    intros f xs body tlab vs v W m vals fid n Hlk Hlen IHbody Hvr Hwfb Ef Ecustom.
     destruct (fun_compiled f fid n xs body tlab Ef Ecustom Hlk)
       as (bfid & fn & params & rho & s & e & g0 & g1 & g2 &
             Hsym & Hfunct & Hparams & Hvars & Hretty & Htyfn & Hnorepet & Hdisj &
             Hbody & Hbp & Hle & Htye).
     destruct (bind_params_correct xs g0 params rho g1 Hbp vs vals
-                (create_undef_temps (fn_temps fn)) m Hvr Hlen)
+                (create_undef_temps (fn_temps fn)) W m Hvr Hlen)
       as (le2 & Hbind & Henv2).
     pose proof (bind_params_struct xs g0 params rho g1 Hbp) as [Hmf [Hms [Hbnd Hpleg]]].
     assert (Hbelow1: venv_below rho (gen_next g1)).
     { intros y i Hy. apply lookup_venv_in in Hy. rewrite <- Hms in Hy.
       apply Hbnd in Hy. destruct Hy as [_ Hlt]. exact Hlt. }
-    destruct (IHbody rho le2 m s e g1 g2 Henv2 Hbelow1 Hle)
-      as (le3 & m' & vres & Hexecs & Hmono & Hevale & Hvres & Henv3 & Hpleg2 & Hframe & Hre).
-    exists m', vres. split.
+    destruct (IHbody rho le2 W m s e g1 g2 Henv2 Hwfb Hbelow1 Hle)
+      as (le3 & W' & m' & vres & Hexecs & Hmono & WFW' & Hevale & Hvres & Henv3 & Hpleg2 & Hframe & Hre).
+    exists W', m', vres. split.
     { rewrite <- Htyfn.
       eapply internal_funcall; eauto.
       - rewrite Hparams; eauto.
       - eexists; rewrite Hbody, <- Htye; eauto with lower_clight.
       - apply cast_val_casted. eapply val_rel_casted; eauto. }
-    split; eauto.
+    split; [exact Hmono|]. split; [exact WFW'|]. exact Hvres.
   Qed.
 
   Lemma eval_Etempvar_inv:
@@ -837,16 +1043,18 @@ Section Correctness.
     lower_args (lower_exp fenv uci uei uti uai) rho es.
 
   Definition sim_args (sigma: S.env) (es: list S.exp) (vs: list S.value): Prop :=
-    forall rho le m sa exs g g',
-      env_rel rho sigma le m ->
+    forall rho le W m sa exs g g',
+      env_rel rho sigma le W m ->
+      wf_world W m ->
       venv_below rho (gen_next g) ->
       mon_ok (lower_args_tl rho es g) (sa, exs) g' ->
-      exists le' m' vals,
+      exists le' W' m' vals,
         Clight2.exec_stmt ge empty_env le m sa E0 le' m' Out_normal /\
-          mem_incr m m' /\
+          wpres W m W' m' /\
+          wf_world W' m' /\
           Forall2 (eval_expr ge empty_env le' m') exs vals /\
-          Forall2 (fun vv w => val_rel m' vv w) vs vals /\
-          env_rel rho sigma le' m' /\
+          Forall2 (fun vv w => val_rel W' m' vv w) vs vals /\
+          env_rel rho sigma le' W' m' /\
           Ple (gen_next g) (gen_next g') /\
           le_incr (gen_next g) le le' /\
           Forall (fun e => exists j, e = Etempvar j tvalp /\ Plt j (gen_next g')) exs.
@@ -858,32 +1066,33 @@ Section Correctness.
   Proof.
     intros sigma es vs HF.
     induction HF as [| e v es' vs' He HF' IH];
-      intros rho le m sa exs g g' Henv Hbelow Hlow.
+      intros rho le W m sa exs g g' Henv WFW Hbelow Hlow.
     - simpl in Hlow. mokret Hlow.
-      eauto 12 with lower_clight.
+      exists le, W, m, (@nil val).
+      splits; eauto with lower_clight; constructor.
     - unfold lower_args_tl in Hlow. simpl in Hlow.
       monadInv Hlow. monadInv Hlow. monadInv Hlow.
       exploit He; eauto.
-      intros (le1 & m1 & vx & Hexec1 & Hmono1 & Heval1 & Hvr1 & Henv1 & Hple1 & Hframe1 & Hre1).
+      intros (le1 & W1 & m1 & vx & Hexec1 & Hmono1 & WFW1 & Heval1 & Hvr1 & Henv1 & Hple1 & Hframe1 & Hre1).
       assert (Hbelow1: venv_below rho (gen_next g0)).
       { intros ???; exploit Hbelow; eauto with lower_clight. }
       exploit IH; eauto.
-      intros (le2 & m2 & vals & Hexec2 & Hmono2 & Hevals & Hvrs & Henv2 & Hple2 & Hframe2 & Hbtv_tl).
+      intros (le2 & W2 & m2 & vals & Hexec2 & Hmono2 & WFW2 & Hevals & Hvrs & Henv2 & Hple2 & Hframe2 & Hbtv_tl).
       destruct Hre1 as [ri [Hreq Hri]]; subst.
       apply eval_Etempvar_inv in Heval1.
-      exists le2, m2, (vx :: vals).
+      exists le2, W2, m2, (vx :: vals).
       splits;
-        eauto using mem_incr_trans with lower_clight.
+        eauto using wpres_trans with lower_clight.
       { constructor; eauto. apply eval_Etempvar.
         rewrite Hframe2; eauto with lower_clight. }
   Qed.
   Hint Resolve forward_sim_args: lower_clight.
 
   Lemma eval_exprlist_tvalp:
-    forall le m0 exs vs vals,
+    forall le W0 m0 exs vs vals,
       Forall2 (eval_expr ge empty_env le m0) exs vals ->
       Forall (fun e => typeof e = tvalp) exs ->
-      Forall2 (val_rel m0) vs vals ->
+      Forall2 (val_rel W0 m0) vs vals ->
       eval_exprlist ge empty_env le m0 exs (List.repeat tvalp (Datatypes.length exs)) vals.
   Proof.
     intros * H; revert vs.
@@ -898,17 +1107,18 @@ Section Correctness.
   Qed.
 
   Hypothesis forward_sim_funcall_custom:
-    forall f fid n fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v W m vals,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
-      Forall2 (val_rel m) vs vals ->
-      exists m' vres,
+      Forall2 (val_rel W m) vs vals ->
+      wf_world W m ->
+      exists W' m' vres,
         has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
-          mem_incr m m' /\ val_rel m' v vres.
+          wpres W m W' m' /\ wf_world W' m' /\ val_rel W' m' v vres.
 
   Lemma forward_sim_Call_custom:
     forall sigma f fd args xs body tlab vs v,
@@ -920,25 +1130,27 @@ Section Correctness.
       sim_args sigma args vs ->
       sim sigma (S.Call f args) v.
   Proof.
-    intros * LK E LEN IH WFVS SA ? * ENV BELOW LOW.
+    intros * LK E LEN IH WFVS SA ? * ENV WFW BELOW LOW.
     simpl in LOW.
     destruct (fenv f) as [[fid n]|] eqn:Ef; monadInv LOW.
     monadInv LOW. monadInv LOW.
     eapply gensym_inv in EQ0 as [? ?]; subst.
     pose proof (fenv_arity _ _ _ _ _ _ Ef LK) as Hnar; subst n.
     exploit SA; eauto.
-    intros (le1 & m1 & vals & Hexec1 & INCR & EVALS & RELS & Henv1 & Hple1 & Hframe1 & ?).
+    intros (le1 & W1 & m1 & vals & Hexec1 & INCR & WFW1 & EVALS & RELS & Henv1 & Hple1 & Hframe1 & ?).
     assert (LEN': Datatypes.length xs = Datatypes.length b).
     { rewrite LEN, (Forall2_length RELS), <- (Forall2_length EVALS). reflexivity. }
     exploit forward_sim_funcall_custom; eauto.
-    intros (m2 & vres & CALL & INCR' & Hvres).
+    intros (W2 & m2 & vres & CALL & INCR' & WFW2 & Hvres).
     rewrite LEN' in CALL |- *. unfold ty_fn_n in CALL.
     assert (Htyp: Forall (fun e => typeof e = tvalp) b).
     { eapply Forall_impl; eauto. intros ? [? [-> _]]; auto. }
-    eexists; exists m2; exists vres.
+    eexists; exists W2; exists m2; exists vres.
     splits;
       simpl;
-      eauto using mem_incr_trans, PTree.gss with lower_clight.
+      eauto using wpres_trans, PTree.gss with lower_clight.
+    2: { eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+         [ eauto with lower_clight | eassumption | exact INCR' | exact Henv1 ]. }
     eapply exec_Sseq_E0; eauto. unfold ty_fn_n.
     eapply call_bridge; eauto.
     eapply eval_exprlist_tvalp; eauto.
@@ -954,25 +1166,27 @@ Section Correctness.
       sim_args sigma args vs ->
       sim sigma (S.Call f args) v.
   Proof.
-    intros * LK E LEN IH SA ? * ENV BELOW LOW.
+    intros * LK E LEN IH SA ? * ENV WFW BELOW LOW.
     simpl in LOW.
     destruct (fenv f) as [[fid n]|] eqn:Ef; monadInv LOW.
     monadInv LOW. monadInv LOW.
     eapply gensym_inv in EQ0 as [? ?]; subst.
     pose proof (fenv_arity _ _ _ _ _ _ Ef LK) as Hnar; subst n.
     exploit SA; eauto.
-    intros (le1 & m1 & vals & Hexec1 & INCR & EVALS & RELS & Henv1 & Hple1 & Hframe1 & ?).
+    intros (le1 & W1 & m1 & vals & Hexec1 & INCR & WFW1 & EVALS & RELS & Henv1 & Hple1 & Hframe1 & ?).
     assert (LEN': Datatypes.length xs = Datatypes.length b).
     { rewrite LEN, (Forall2_length RELS), <- (Forall2_length EVALS). reflexivity. }
     exploit forward_sim_funcall; eauto.
-    intros (m2 & vres & CALL & INCR' & Hvres).
+    intros (W2 & m2 & vres & CALL & INCR' & WFW2 & Hvres).
     rewrite LEN' in CALL |- *. unfold ty_fn_n in CALL.
     assert (Htyp: Forall (fun e => typeof e = tvalp) b).
     { eapply Forall_impl; eauto. intros ? [? [-> _]]; auto. }
-    eexists; exists m2; exists vres.
+    eexists; exists W2; exists m2; exists vres.
     splits;
       simpl;
-      eauto using mem_incr_trans, PTree.gss with lower_clight.
+      eauto using wpres_trans, PTree.gss with lower_clight.
+    2: { eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+         [ eauto with lower_clight | eassumption | exact INCR' | exact Henv1 ]. }
     eapply exec_Sseq_E0; eauto. unfold ty_fn_n.
     eapply call_bridge; eauto.
     eapply eval_exprlist_tvalp; eauto.
@@ -980,20 +1194,21 @@ Section Correctness.
   Hint Resolve forward_sim_Call: lower_clight.
 
   Lemma funcall_any:
-    forall f xs body tlab vs v m vals fid n,
+    forall f xs body tlab vs v W m vals fid n,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg alloc_ok alloc_ok_thunk Phi
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       sim (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
-      Forall2 (val_rel m) vs vals ->
+      Forall2 (val_rel W m) vs vals ->
+      wf_world W m ->
       fenv f = Some (fid, n) ->
-      exists m' vres,
+      exists W' m' vres,
         has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
-          mem_incr m m' /\ val_rel m' v vres.
+          wpres W m W' m' /\ wf_world W' m' /\ val_rel W' m' v vres.
   Proof.
-    intros f xs body tlab vs v m vals fid n Hlk Hlen Heval IH Hwf Hvr Ef.
+    intros f xs body tlab vs v W m vals fid n Hlk Hlen Heval IH Hwf Hvr Hwfb Ef.
     destruct (find (fun '(id, _) => String.eqb id f) custom_funs) as [[f' fd]|] eqn:Ec.
     - apply find_some in Ec as Ec'; destruct Ec' as [_ Ec'].
       apply String.eqb_eq in Ec'; subst f'.
@@ -1014,24 +1229,26 @@ Section Correctness.
       sim sigma (S.Apply e_k args) v.
   Proof.
     intros sigma e_k args f vsc vsa params body tlab v IHk SA Hlk Hlen Heval IHbody Hwf
-      rho le m s re g g' Henv Hbelow Hlow.
+      rho le W m s re g g' Henv WFW Hbelow Hlow.
     simpl in Hlow.
     monadInv Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow.
     rename a into sf; rename b into k_e; rename EQ into Ek.
     rename a0 into sa; rename b0 into exs; rename EQ0 into Eargs.
     rename a1 into sp; rename EQ1 into Euai.
-    destruct (IHk rho le m sf k_e g g0 Henv Hbelow Ek)
-      as (le1 & m1 & xk & Hexec1 & Hincr1 & Hevk & Hvrk & Henv1 & Hple1 & Hframe1 & Hres1).
+    destruct (IHk rho le W m sf k_e g g0 Henv WFW Hbelow Ek)
+      as (le1 & W1 & m1 & xk & Hexec1 & Hincr1 & WFW1 & Hevk & Hvrk & Henv1 & Hple1 & Hframe1 & Hres1).
     assert (Hbelow1: venv_below rho (gen_next g0))
       by (intros y i Hy; pose proof (Hbelow y i Hy); solve_ple_plt).
-    destruct (SA rho le1 m1 sa exs g0 g1 Henv1 Hbelow1 Eargs)
-      as (le2 & m2 & argvals & Hexec2 & Hincr2 & Hevargs & Hvrargs & Henv2 & Hple2 & Hframe2 & Hexs).
+    destruct (SA rho le1 W1 m1 sa exs g0 g1 Henv1 WFW1 Hbelow1 Eargs)
+      as (le2 & W2 & m2 & argvals & Hexec2 & Hincr2 & WFW2 & Hevargs & Hvrargs & Henv2 & Hple2 & Hframe2 & Hexs).
     pose proof (mon_ok_incr _ _ _ Euai) as Hple3.
     destruct Hres1 as (rik & Hk_e & Hltk).
     assert (Hevk2: eval_expr ge empty_env le2 m2 k_e xk).
     { subst k_e. eapply eval_Etempvar. rewrite Hframe2 by exact Hltk.
       eapply eval_Etempvar_inv; exact Hevk. }
-    destruct (val_rel_apply _ _ _ _ Hvrk _ Hincr2) as (fid & nf & Ef & Happ).
+    destruct (val_rel_apply _ _ _ _ _ (wpres_val_rel _ _ _ _ _ _ Hincr2 Hvrk))
+      as (ws & Hws & Happ0).
+    destruct (Happ0 _ _ (wlek_nil _ W2 m2)) as (fid & nf & Ef & Happ).
     pose proof (fenv_arity _ _ _ _ _ _ Ef Hlk) as Hnf; subst nf.
     assert (Hlenall: Datatypes.length params = Datatypes.length (vsc ++ vsa))
       by (rewrite length_app; exact Hlen).
@@ -1041,17 +1258,19 @@ Section Correctness.
       symmetry; exact Hlen. }
     assert (Hcasted: Forall (fun w => val_casted w tvalp) argvals).
     { clear -Hvrargs. induction Hvrargs; constructor; eauto using val_rel_casted. }
-    destruct (Happ k_e exs argvals g1 sp re g' le2 Euai Hevk2 Hevargs Hexs Hcasted Harity)
-      as (ws & Hws & Hlenws & Hdisch).
-    assert (Hvrall: Forall2 (val_rel m2) (vsc ++ vsa) (ws ++ argvals))
+    pose proof (Happ k_e exs argvals g1 sp re g' le2 Euai Hevk2 Hevargs Hexs Hcasted Harity)
+      as Hdisch.
+    assert (Hvrall: Forall2 (val_rel W2 m2) (vsc ++ vsa) (ws ++ argvals))
       by (apply Forall2_app; assumption).
-    destruct (funcall_any f params body tlab (vsc ++ vsa) v m2 (ws ++ argvals) fid
-                (Datatypes.length params) Hlk Hlenall Heval IHbody Hwf Hvrall Ef)
-      as (m3 & vres & Hcall & Hincr3 & Hvrv).
+    destruct (funcall_any f params body tlab (vsc ++ vsa) v W2 m2 (ws ++ argvals) fid
+                (Datatypes.length params) Hlk Hlenall Heval IHbody Hwf Hvrall WFW2 Ef)
+      as (W3 & m3 & vres & Hcall & Hincr3 & WFW3 & Hvrv).
     destruct (Hdisch m3 vres Hcall) as (le3 & Hexec3 & Hevpe & Hframe3).
-    exists le3, m3, vres.
+    exists le3, W3, m3, vres.
     splits;
-      eauto using mem_incr_trans, exec_Sseq_E0, env_rel_preserved with lower_clight.
+      eauto using wpres_trans, exec_Sseq_E0 with lower_clight.
+    eapply env_rel_preserved with (p := gen_next g) (le1 := le2) (W1 := W2) (m1 := m2);
+      [ eauto with lower_clight | eassumption | exact Hincr3 | exact Henv2 ].
   Qed.
   Hint Resolve forward_sim_Apply: lower_clight.
 
@@ -1060,16 +1279,18 @@ Section Correctness.
     lower_targs (lower_exp fenv uci uei uti uai) rho es.
 
   Definition sim_targs (sigma: S.env) (es: list (S.typename * S.exp)) (vs: list S.value): Prop :=
-    forall rho le m sa exs g g',
-      env_rel rho sigma le m ->
+    forall rho le W m sa exs g g',
+      env_rel rho sigma le W m ->
+      wf_world W m ->
       venv_below rho (gen_next g) ->
       mon_ok (lower_targs_tl rho es g) (sa, exs) g' ->
-      exists le' m' vals,
+      exists le' W' m' vals,
         Clight2.exec_stmt ge empty_env le m sa E0 le' m' Out_normal /\
-          mem_incr m m' /\
+          wpres W m W' m' /\
+          wf_world W' m' /\
           Forall2 (eval_expr ge empty_env le' m') exs vals /\
-          Forall2 (fun vv w => val_rel m' vv w) vs vals /\
-          env_rel rho sigma le' m' /\
+          Forall2 (fun vv w => val_rel W' m' vv w) vs vals /\
+          env_rel rho sigma le' W' m' /\
           Ple (gen_next g) (gen_next g') /\
           le_incr (gen_next g) le le' /\
           Forall (fun e => exists j, e = Etempvar j tvalp /\ Plt j (gen_next g')) exs.
@@ -1096,9 +1317,9 @@ Section Correctness.
   Proof.
     intros sigma es vs HF.
     pose proof (forward_sim_args sigma (map snd es) vs (forall2_snd' sigma es vs HF)) as Hargs.
-    intros rho le m sa exs g g' Henv Hbelow Hlow.
+    intros rho le W m sa exs g g' Henv WFW Hbelow Hlow.
     rewrite lower_targs_eq in Hlow.
-    exact (Hargs rho le m sa exs g g' Henv Hbelow Hlow).
+    exact (Hargs rho le W m sa exs g g' Henv WFW Hbelow Hlow).
   Qed.
   Hint Resolve forward_sim_targs: lower_clight.
 
@@ -1135,20 +1356,22 @@ Section Correctness.
   Proof.
     intros sigma t c targs vs Hhc Halloc Htargs_bound Hwt Hwf HF.
     pose proof (forward_sim_targs sigma targs vs HF) as Hst.
-    intros rho le m s re g g' ENV BELOW LOW.
+    intros rho le W m s re g g' ENV WFW BELOW LOW.
     simpl in LOW. monadInv LOW. monadInv LOW. monadInv LOW.
     exploit Hst; eauto.
-    intros (le1 & m1 & vals & Hexec1 & Hmono1 & Hevals & Hvrs & Henv1 & Hple1 & Hframe1 & Hbtv_exs).
+    intros (le1 & W1 & m1 & vals & Hexec1 & Hmono1 & WFW1 & Hevals & Hvrs & Henv1 & Hple1 & Hframe1 & Hbtv_exs).
     assert (Hbound: (Z.of_nat (Datatypes.length b) <= Int.max_signed)%Z).
     { pose proof (Forall2_length Hevals) as L1.
       pose proof (Forall2_length Hvrs) as L2.
       pose proof (Forall2_length HF) as L3.
       rewrite L1, <- L2, <- L3. exact Htargs_bound. }
     exploit uci_correct; eauto with lower_clight.
-    intros (le' & m' & x & EXEC & INCR & EXPR & VR & PLE & PLT & RI).
-    exists le', m', x.
+    intros (le' & W' & m' & x & EXEC & INCR & WFW' & EXPR & VR & PLE & PLT & RI).
+    exists le', W', m', x.
     splits;
-      eauto using mem_incr_trans with lower_clight.
+      eauto using wpres_trans with lower_clight.
+    eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+      [ eauto with lower_clight | eassumption | exact INCR | exact Henv1 ].
   Qed.
   Hint Resolve forward_sim_Constr: lower_clight.
 
@@ -1162,18 +1385,20 @@ Section Correctness.
       sim sigma (S.Thunk f args) (S.VThunk f vs).
   Proof.
     intros sigma f args vs params body tlab SA Hlk Hlen Hwf Halloc
-      rho le m s re g g' Henv Hbelow Hlow.
+      rho le W m s re g g' Henv WFW Hbelow Hlow.
     simpl in Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow.
     exploit SA; eauto.
-    intros (le1 & m1 & vals & Hexec1 & Hincr1 & Hevals & Hvrs & Henv1 & Hple1 & Hframe1 & Hexs).
+    intros (le1 & W1 & m1 & vals & Hexec1 & Hincr1 & WFW1 & Hevals & Hvrs & Henv1 & Hple1 & Hframe1 & Hexs).
     assert (Hbnd: (Z.of_nat (Datatypes.length b) + 1 <= Int.max_signed)%Z).
     { rewrite (Forall2_length Hevals), <- (Forall2_length Hvrs).
       pose proof (funs_small _ _ _ _ Hlk). lia. }
     exploit uti_correct; eauto with lower_clight.
-    intros (le' & m' & x & EXEC & INCR & EXPR & VR & PLE & PLT & RI).
-    exists le', m', x.
+    intros (le' & W' & m' & x & EXEC & INCR & WFW' & EXPR & VR & PLE & PLT & RI).
+    exists le', W', m', x.
     splits;
-      eauto using mem_incr_trans with lower_clight.
+      eauto using wpres_trans with lower_clight.
+    eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+      [ eauto with lower_clight | eassumption | exact INCR | exact Henv1 ].
   Qed.
   Hint Resolve forward_sim_Thunk: lower_clight.
 
@@ -1273,16 +1498,16 @@ Section Correctness.
   Qed.
 
   Lemma env_rel_extend:
-    forall binds_c vs ws rho sigma le0 le1 m1 n,
-      Forall2 (val_rel m1) vs ws ->
+    forall binds_c vs ws rho sigma le0 le1 (W1: world) m1 n,
+      Forall2 (val_rel W1 m1) vs ws ->
       Forall2 (fun b w => le0 ! (snd b) = Some w) binds_c ws ->
-      env_rel rho sigma le1 m1 ->
+      env_rel rho sigma le1 W1 m1 ->
       venv_below rho n ->
       (forall i, In i (map snd binds_c) -> Ple n i) ->
       (forall j, ~ In j (map snd binds_c) -> Plt j n -> le0 ! j = le1 ! j) ->
-      env_rel (binds_c ++ rho) (S.extend_env_list sigma (map fst binds_c) vs) le0 m1.
+      env_rel (binds_c ++ rho) (S.extend_env_list sigma (map fst binds_c) vs) le0 W1 m1.
   Proof.
-    intros binds_c vs ws rho sigma le0 le1 m1 n Hvs Hbind Henv1 Hvb Hbnd Hagree.
+    intros binds_c vs ws rho sigma le0 le1 W1 m1 n Hvs Hbind Henv1 Hvb Hbnd Hagree.
     revert vs Hvs Hbnd Hagree.
     induction Hbind as [|[x0 i0] w0 binds' ws' Hi0 Hbind' IH]; intros vs Hvs Hbnd Hagree.
     - inversion Hvs; subst. simpl.
@@ -1298,7 +1523,7 @@ Section Correctness.
       + inversion Hlk; subst w.
         exists i0, w0. simpl. rewrite Eyx0.
         splits; eauto.
-      + assert (Henv': env_rel (binds' ++ rho) (S.extend_env_list sigma (map fst binds') vs') le0 m1).
+      + assert (Henv': env_rel (binds' ++ rho) (S.extend_env_list sigma (map fst binds') vs') le0 W1 m1).
         { apply IH; [assumption| |].
           - intros i Hi. apply Hbnd. now right.
           - intros j Hj1 Hj2. apply Hagree; [| assumption].
@@ -1319,7 +1544,7 @@ Section Correctness.
       sim sigma (S.Elim t scrut branches default) v.
   Proof.
     intros sigma t scrut branches default c vs br v IHscrut Hfind Hlenbr Hnodup Hbrbnd IHbody
-      rho le m s re g g' Henv Hbelow Hlow.
+      rho le W m s re g g' Henv WFW Hbelow Hlow.
     simpl in Hlow.
     monadInv Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow.
     rename a into ss; rename b into scrut_e; rename EQ into Escrut.
@@ -1327,8 +1552,8 @@ Section Correctness.
     rename v0 into lbrs; rename EQ1 into Ebrs.
     rename a1 into sbody; rename EQ2 into Euei.
     rename g2 into g3; rename g1 into g2; rename g0 into g1.
-    destruct (IHscrut rho le m ss scrut_e g g1 Henv Hbelow Escrut)
-      as (le1 & m1 & vk & Hexecs & Hmonos & Hevscrut & Hvrk & Henv1 & Hples & Hframes & Hres_s).
+    destruct (IHscrut rho le W m ss scrut_e g g1 Henv WFW Hbelow Escrut)
+      as (le1 & W1 & m1 & vk & Hexecs & Hmonos & WFW1 & Hevscrut & Hvrk & Henv1 & Hples & Hframes & Hres_s).
     pose proof (mon_ok_incr _ _ _ Edef) as Hg12.
     destruct (lower_brs_struct branches rho g2 lbrs g3 Ebrs) as [Hg23 [_ Hsome]].
     pose proof (mon_ok_incr _ _ _ Euei) as Hg34.
@@ -1363,11 +1588,12 @@ Section Correctness.
       rewrite Hl. exact Hbrbnd. }
     assert (Hvsbnd: (Z.of_nat (Datatypes.length vs) <= Int.max_signed)%Z)
       by (rewrite <- Hlenbc; exact Hbcbnd).
-    pose proof (val_rel_hit _ _ _ _ _ Hvrk _ (mem_incr_refl m1)) as Hhit.
+    destruct (val_rel_hit _ _ _ _ _ _ Hvrk) as (ws & Hws & Hhit0).
+    pose proof (Hhit0 _ _ (wlek_nil _ W1 m1)) as Hhit.
     exploit (Hhit (gen_next gb)); eauto.
-    intros (ws & le0 & Hws & Hbinds & Hframe0 & Hsim).
+    intros (le0 & Hbinds & Hframe0 & Hsim).
     assert (Henvext: env_rel (binds_c ++ rho)
-                       (S.extend_env_list sigma (S.branch_binders br) vs) le0 m1).
+                       (S.extend_env_list sigma (S.branch_binders br) vs) le0 W1 m1).
     { rewrite <- Hmfb.
       eapply env_rel_extend with (ws := ws) (le1 := le1) (n := gen_next g);
         [ exact Hws | exact Hbinds | exact Henv1 | exact Hbelow | | ].
@@ -1377,15 +1603,17 @@ Section Correctness.
     { intros y i Hy. apply lookup_venv_app in Hy. destruct Hy as [Hi|Hi].
       - apply Hltgb. exact Hi.
       - pose proof (Hbelow y i Hi). solve_ple_plt. }
-    destruct (IHbody (binds_c ++ rho) le0 m1 sb_c eb_c gb gb' Henvext Hvbbody Ebody_c)
-      as (le_b & m_b & vxb & Hexecb & Hmonob & Hevb & Hvrvb & Henvb & Hpleb & Hframeb & Hreb).
+    destruct (IHbody (binds_c ++ rho) le0 W1 m1 sb_c eb_c gb gb' Henvext WFW1 Hvbbody Ebody_c)
+      as (le_b & W_b & m_b & vxb & Hexecb & Hmonob & WFW_b & Hevb & Hvrvb & Henvb & Hpleb & Hframeb & Hreb).
     destruct (Hsim le_b m_b vxb Hexecb Hevb Hframeb) as (le'' & Hexecu & Hevu & Hframeu).
     assert (Hleincru: le_incr (gen_next g) le1 le'').
     { eapply le_incr_excl; eauto using Ple_trans. }
     pose proof (uei_res_shape _ _ _ _ _ _ _ _ Euei) as Hriu.
-    exists le'', m_b, vxb.
+    exists le'', W_b, m_b, vxb.
     splits;
-      eauto using mem_incr_trans with lower_clight.
+      eauto using wpres_trans with lower_clight.
+    eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+      [ eauto with lower_clight | eassumption | exact Hmonob | exact Henv1 ].
   Qed.
   Hint Resolve forward_sim_Elim_hit: lower_clight.
 
@@ -1398,7 +1626,7 @@ Section Correctness.
       sim sigma (S.Elim t scrut branches default) v.
   Proof.
     intros sigma t scrut branches default c vs v IHscrut Hfind Hmissdist IHdefault
-      rho le m s re g g' Henv Hbelow Hlow.
+      rho le W m s re g g' Henv WFW Hbelow Hlow.
     simpl in Hlow.
     monadInv Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow. monadInv Hlow.
     rename a into ss; rename b into scrut_e; rename EQ into Escrut.
@@ -1406,8 +1634,8 @@ Section Correctness.
     rename v0 into lbrs; rename EQ1 into Ebrs.
     rename a1 into sbody; rename EQ2 into Euei.
     rename g2 into g3; rename g1 into g2; rename g0 into g1.
-    destruct (IHscrut rho le m ss scrut_e g g1 Henv Hbelow Escrut)
-      as (le1 & m1 & vk & Hexecs & Hmonos & Hevscrut & Hvrk & Henv1 & Hples & Hframes & Hres_s).
+    destruct (IHscrut rho le W m ss scrut_e g g1 Henv WFW Hbelow Escrut)
+      as (le1 & W1 & m1 & vk & Hexecs & Hmonos & WFW1 & Hevscrut & Hvrk & Henv1 & Hples & Hframes & Hres_s).
     pose proof (mon_ok_incr _ _ _ Edef) as Hg12.
     destruct (lower_brs_struct branches rho g2 lbrs g3 Ebrs) as [Hg23 [Hnone _]].
     pose proof (mon_ok_incr _ _ _ Euei) as Hg34.
@@ -1424,17 +1652,21 @@ Section Correctness.
                         (map (fun lb => fst (fst lb)) lbrs)).
       { rewrite Hcn. rewrite Forall_map. unfold S.branch_cname in Hmissdist. exact Hmissdist. }
       rewrite Forall_map in Hmissk. exact Hmissk. }
-    pose proof (val_rel_miss _ _ _ _ _ Hvrk _ (mem_incr_refl m1)) as Hmiss.
+    pose proof (val_rel_miss _ _ _ _ _ _ Hvrk _ _ (wlek_nil _ W1 m1)) as Hmiss.
     exploit (Hmiss (gen_next g1)); eauto.
     intros (le0 & Hle0 & Hsim).
-    assert (Henv0: env_rel rho sigma le0 m1) by eauto with lower_clight.
-    destruct (IHdefault rho le0 m1 sd def_e g1 g2 Henv0 Hbelow1 Edef)
-      as (le_d & m_d & vd & Hexecd & Hmonod & Hevd & Hvrd & Henvd & Hpled & Hframed & Hred).
+    assert (Henv0: env_rel rho sigma le0 W1 m1).
+    { eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+        [ eauto with lower_clight | eassumption | apply wpres_nil | exact Henv1 ]. }
+    destruct (IHdefault rho le0 W1 m1 sd def_e g1 g2 Henv0 WFW1 Hbelow1 Edef)
+      as (le_d & W_d & m_d & vd & Hexecd & Hmonod & WFW_d & Hevd & Hvrd & Henvd & Hpled & Hframed & Hred).
     destruct (Hsim le_d m_d vd Hexecd Hevd Hframed) as (le'' & Hexecu & Hevu & Hframeu).
     pose proof (uei_res_shape _ _ _ _ _ _ _ _ Euei) as Hriu.
-    exists le'', m_d, vd.
+    exists le'', W_d, m_d, vd.
     splits;
-      eauto using mem_incr_trans with lower_clight.
+      eauto using wpres_trans with lower_clight.
+    eapply env_rel_preserved with (p := gen_next g) (le1 := le1) (W1 := W1) (m1 := m1);
+      [ eauto with lower_clight | eassumption | exact Hmonod | exact Henv1 ].
   Qed.
   Hint Resolve forward_sim_Elim_miss: lower_clight.
 
@@ -1509,24 +1741,47 @@ Section Correctness.
     - eauto 10 with lower_clight.
   Qed.
 
+  Theorem forward_sim_call:
+    forall f xs body tlab vs v W m vals fid n,
+      S.lookup_fun Phi f = Some (xs, body, tlab) ->
+      S.eval reg alloc_ok alloc_ok_thunk Phi
+        (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      Forall (S.wf_value reg) vs ->
+      Datatypes.length xs = Datatypes.length vs ->
+      Forall2 (val_rel W m) vs vals ->
+      wf_world W m ->
+      fenv f = Some (fid, n) ->
+      exists W' m' vres,
+        has_call fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
+          wpres W m W' m' /\ wf_world W' m' /\ val_rel W' m' v vres.
+  Proof.
+    intros f xs body tlab vs v W m vals fid n Hlk Heval Hwf Hlen Hvr Hwfw Ef.
+    eapply funcall_any; try eassumption.
+    eapply (proj1 forward_sim_all); [exact Heval | | ].
+    - eapply Phi_wf; exact Hlk.
+    - apply S.wf_extend_env_list; [apply S.wf_env_nil | exact Hwf].
+  Qed.
+
   Theorem forward_sim:
-    forall sigma e v rho le m s re g g',
+    forall sigma e v rho le W m s re g g',
       S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v ->
       exp_wf reg e ->
       S.wf_env reg sigma ->
-      env_rel rho sigma le m ->
+      env_rel rho sigma le W m ->
+      wf_world W m ->
       venv_below rho (gen_next g) ->
       mon_ok (lower_exp fenv uci uei uti uai rho e g) (s, re) g' ->
-      exists le' m' vx,
+      exists le' W' m' vx,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
+          wpres W m W' m' /\
+          wf_world W' m' /\
           eval_expr ge empty_env le' m' re vx /\
-          val_rel m' v vx /\
-          env_rel rho sigma le' m'.
+          val_rel W' m' v vx /\
+          env_rel rho sigma le' W' m'.
   Proof.
     intros.
     exploit (proj1 forward_sim_all); eauto.
-    intros (? & ? & ? & ? & ? & ? & ? & ? & ? & ? & ?); eauto 10.
+    intros (? & ? & ? & ? & ? & ? & ? & ? & ? & ? & ? & ?); eauto 12.
   Qed.
 
 End Correctness.

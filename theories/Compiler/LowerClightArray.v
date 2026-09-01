@@ -180,8 +180,26 @@ Section ArrayBackend.
 
   Notation slot_at := (LowerClightDefault.slot_at).
 
-  Definition array_inv (m: mem) (v: S.value) (x: val): Prop :=
+  Variable backend: Type.
+  Variable karr: backend.
+  Variable vbackend: S.value -> backend.
+  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Hypothesis vbackend_karr: forall c vs, vbackend (S.VConstr "List" c vs) = karr.
+  Notation world := (block -> option backend).
+  Notation wlekA := (LowerClightCorrect.wlek backend karr).
+
+  Lemma awle_load: forall (W: world) m W' m' b ch ofs w,
+      wlekA W m W' m' -> W b = Some karr ->
+      Mem.load ch m b ofs = Some w -> Mem.load ch m' b ofs = Some w.
+  Proof.
+    intros W m W' m' b ch ofs w [_ Hu] Hb Hl.
+    eapply Mem.load_unchanged_on; [exact Hu | | exact Hl].
+    intros i _. simpl. exact Hb.
+  Qed.
+
+  Definition array_inv (W: world) (m: mem) (v: S.value) (x: val): Prop :=
     exists b q es,
+      W b = Some karr /\
       list_elems v = Some es /\
       x = Vptr b (Ptrofs.repr q) /\
       (0 <= q)%Z /\
@@ -194,80 +212,104 @@ Section ArrayBackend.
       (forall j, (0 <= j < 2 * (Z.of_nat (Datatypes.length es) + 1))%Z ->
          exists w, Mem.load Mptr m b (q + 8 * j) = Some w /\ val_casted w tvalp).
 
-  Lemma array_inv_incr: forall m v x,
-      array_inv m v x -> forall m', mem_incr m m' -> array_inv m' v x.
+  Lemma array_inv_incr: forall (W: world) m v x,
+      array_inv W m v x ->
+      forall W' m', wlekA W m W' m' -> array_inv W' m' v x.
   Proof.
-    intros m v x (b & q & es & Hle & -> & Hq0 & Hfit & Hterm & Hlen & Hwds) m' Hincr.
+    intros W m v x (b & q & es & Hown & Hle & -> & Hq0 & Hfit & Hterm & Hlen & Hwds) W' m' Hw.
+    assert (Hld: forall ch ofs w0,
+               Mem.load ch m b ofs = Some w0 -> Mem.load ch m' b ofs = Some w0)
+      by (intros; eapply awle_load; eassumption).
     exists b, q, es.
+    split; [destruct Hw as [Hx _]; apply Hx; exact Hown|].
     split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|]. split; [exact Hfit|].
-    split; [apply Hincr; exact Hterm|].
-    split; [intros k Hk; apply Hincr; apply Hlen; exact Hk|].
-    intros j Hj. destruct (Hwds j Hj) as (w & Hw & Hwc).
-    exists w. split; [apply Hincr; exact Hw | exact Hwc].
+    split; [apply Hld; exact Hterm|].
+    split; [intros k Hk; apply Hld; apply Hlen; exact Hk|].
+    intros j Hj. destruct (Hwds j Hj) as (w0 & Hw0 & Hwc).
+    exists w0. split; [apply Hld; exact Hw0 | exact Hwc].
   Qed.
 
   Variable inner_uci: S.typename -> S.cname -> constr_impl.
   Variable inner_uei: S.typename -> elim_impl.
-  Variable inner_inv: mem -> S.value -> val -> Prop.
+  Variable inner_inv: world -> mem -> S.value -> val -> Prop.
 
   Variable uei_top: S.typename -> elim_impl.
   Hypothesis uei_top_list: uei_top "List" = ccuei reg inner_uei "List".
   Hypothesis uei_top_default:
     forall t, t <> "List" -> uei_top t = inner_uei t.
 
-  Variable inv_top: mem -> S.value -> val -> Prop.
-  Hypothesis inv_top_list: forall m c vs x,
-      inv_top m (S.VConstr "List" c vs) x <-> array_inv m (S.VConstr "List" c vs) x.
+  Variable inv_top: world -> mem -> S.value -> val -> Prop.
+  Hypothesis inv_top_list: forall W m c vs x,
+      inv_top W m (S.VConstr "List" c vs) x <-> array_inv W m (S.VConstr "List" c vs) x.
   Hypothesis inv_top_default:
-    forall m t c vs x, t <> "List" ->
-      inner_inv m (S.VConstr t c vs) x ->
-      inv_top m (S.VConstr t c vs) x.
+    forall W m t c vs x, t <> "List" ->
+      inner_inv W m (S.VConstr t c vs) x ->
+      inv_top W m (S.VConstr t c vs) x.
 
   Variable uti: thunk_impl.
   Variable uai: apply_impl.
 
-  Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai inv_top).
+  Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai backend vbackend inv_top).
+  Notation wleW := (LowerClightCorrect.wle backend).
+  Notation wfW := (LowerClightCorrect.wf_world backend wf_extra).
 
-  Inductive caelems (m: mem) (b: block): Z -> list S.value -> list val -> Prop :=
+  Hypothesis wf_extra_stable: forall W m W' m',
+      wf_extra W m -> wleW W m W' m' -> wf_extra W' m'.
+
+  Lemma wfW_step: forall W m W' m',
+      (forall b, W' b <> None -> Plt b (Mem.nextblock m')) ->
+      wfW W m -> wleW W m W' m' -> wfW W' m'.
+  Proof. intros. eapply LowerClightCorrect.wf_world_step; eassumption. Qed.
+
+  Lemma wfW_blocks: forall W m, wfW W m -> forall b, W b <> None -> Plt b (Mem.nextblock m).
+  Proof. intros W m H. eapply LowerClightCorrect.wf_world_blocks; exact H. Qed.
+  Notation wpresW := (LowerClightCorrect.wpres reg fenv ge uei_top uai backend vbackend inv_top).
+
+  Inductive caelems (W: world) (m: mem) (b: block): Z -> list S.value -> list val -> Prop :=
   | cae_nil: forall q,
       Mem.load Mptr m b q = Some (Vlong (Int64.repr 0)) ->
       Mem.load Mint64 m b (q + 8) = Some (Vlong (Int64.repr 0)) ->
-      caelems m b q [] []
+      caelems W m b q [] []
   | cae_cons: forall q e es x xs,
       Mem.load Mptr m b q = Some x ->
       Mem.load Mint64 m b (q + 8)
         = Some (Vlong (Int64.repr (Z.of_nat (S (Datatypes.length es))))) ->
-      grel m e x ->
-      caelems m b (q + 16) es xs ->
-      caelems m b q (e :: es) (x :: xs).
+      grel W m e x ->
+      caelems W m b (q + 16) es xs ->
+      caelems W m b q (e :: es) (x :: xs).
 
-  Lemma caelems_incr: forall m b q es xs,
-      caelems m b q es xs -> forall m', mem_incr m m' -> caelems m' b q es xs.
+  Lemma caelems_incr: forall (W: world) m b q es xs,
+      caelems W m b q es xs -> W b = Some karr ->
+      forall W' m', LowerClightCorrect.wle backend W m W' m' -> caelems W' m' b q es xs.
   Proof.
-    induction 1; intros m' Hincr.
-    - apply cae_nil; apply Hincr; assumption.
+    induction 1; intros Hbn W' m' Hw;
+      pose proof (LowerClightCorrect.wle_wlek backend karr _ _ _ _ Hw) as Hwk.
+    - apply cae_nil; eapply awle_load; eassumption.
     - eapply cae_cons.
-      + apply Hincr; eassumption.
-      + apply Hincr; eassumption.
+      + eapply awle_load; eassumption.
+      + eapply awle_load; eassumption.
       + eapply LowerClightCorrect.val_rel_incr; eassumption.
       + auto.
   Qed.
 
-  Definition list_at (m: mem) (v: S.value) (x: val): Prop :=
+  Definition list_at (W: world) (m: mem) (v: S.value) (x: val): Prop :=
     exists b q es xs,
+      W b = Some karr /\
       list_elems v = Some es /\
       x = Vptr b (Ptrofs.repr q) /\
       (0 <= q)%Z /\
       (q + 16 * (Z.of_nat (Datatypes.length es) + 1) <= Ptrofs.max_unsigned)%Z /\
-      caelems m b q es xs.
+      caelems W m b q es xs.
 
-  Lemma list_at_incr: forall m v x,
-      list_at m v x -> forall m', mem_incr m m' -> list_at m' v x.
+  Lemma list_at_incr: forall (W: world) m v x,
+      list_at W m v x ->
+      forall W' m', LowerClightCorrect.wle backend W m W' m' -> list_at W' m' v x.
   Proof.
-    intros m v x (b & q & es & xs & Hle & -> & Hq0 & Hfit & Hae) m' Hincr.
+    intros W m v x (b & q & es & xs & Hown & Hle & -> & Hq0 & Hfit & Hae) W' m' Hw.
     exists b, q, es, xs.
+    split; [destruct Hw as [Hx _]; apply Hx; exact Hown|].
     split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|]. split; [exact Hfit|].
-    eapply caelems_incr; eassumption.
+    eapply caelems_incr; [exact Hae | exact Hown | exact Hw].
   Qed.
 
   Lemma exec_malloc_n: forall le m r se nbytes,
@@ -280,7 +322,9 @@ Section ArrayBackend.
           (PTree.set r (Vptr b Ptrofs.zero) le) m' Out_normal /\
         mem_incr m m' /\ Ple (Mem.nextblock m) b /\
         Mem.range_perm m' b 0 nbytes Cur Freeable /\
-        Mem.nextblock m' = Pos.succ (Mem.nextblock m).
+        Mem.nextblock m' = Pos.succ (Mem.nextblock m) /\
+        Mem.unchanged_on (fun b0 _ => b0 <> b) m m' /\
+        Plt b (Mem.nextblock m').
   Proof.
     intros le m r se nbytes Hse Hty Hnb.
     destruct malloc_link as [bm [Hsym Hfunct]].
@@ -300,7 +344,7 @@ Section ArrayBackend.
         | constructor ]. }
     destruct (Mem.valid_access_store m1 Mptr b (- size_chunk Mptr) (Vptrofs sz) Hva) as [m2 Hstore].
     pose proof (Mem.alloc_result _ _ _ _ _ Halloc) as Hbr.
-    exists b, m2. split; [|split;[|split;[|split]]].
+    exists b, m2. split; [|split;[|split;[|split;[|split;[|split]]]]].
     - eapply exec_Scall with (vres := Vptr b Ptrofs.zero).
       + reflexivity.
       + eapply eval_Elvalue;
@@ -321,6 +365,12 @@ Section ArrayBackend.
       pose proof (size_chunk_pos Mptr). lia.
     - erewrite Mem.nextblock_store by exact Hstore.
       erewrite Mem.nextblock_alloc by exact Halloc. reflexivity.
+    - eapply Mem.unchanged_on_trans.
+      + eapply Mem.alloc_unchanged_on; exact Halloc.
+      + eapply Mem.store_unchanged_on; [exact Hstore|].
+        intros i _ Hc. apply Hc. reflexivity.
+    - erewrite Mem.nextblock_store by exact Hstore.
+      eapply Mem.valid_new_block; exact Halloc.
   Qed.
 
   Lemma aexec_seq: forall le m s1 le1 m1 s2 le2 m2 out,
@@ -401,7 +451,8 @@ Section ArrayBackend.
         (forall ch bb o, bb <> b \/ (o + size_chunk ch <= 8 * k)%Z \/ (8 * k + 8 <= o)%Z ->
             Mem.load ch m' bb o = Mem.load ch m bb o) /\
         (forall bb o0 kk pp, Mem.perm m bb o0 kk pp -> Mem.perm m' bb o0 kk pp) /\
-        Mem.nextblock m' = Mem.nextblock m.
+        Mem.nextblock m' = Mem.nextblock m /\
+        Mem.unchanged_on (fun b0 _ => b0 <> b) m m'.
   Proof.
     intros le m p b k ve vv Hp Hve Hcast Hvc Hk0 Hkb Hva.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
@@ -409,7 +460,7 @@ Section ArrayBackend.
     assert (Hsz: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hk: (0 <= k <= Int64.max_unsigned)%Z) by lia.
     destruct (Mem.valid_access_store m Mptr b (8*k) vv Hva) as [m' Hstore].
-    exists m'. split; [|split;[|split;[|split]]].
+    exists m'. split; [|split;[|split;[|split;[|split]]]].
     - eapply exec_Sassign.
       + apply (aslot_addr ge Hptr64 p (cl k) b Ptrofs.zero k le m Hp
                 ltac:(unfold cl; apply eval_Econst_long) ltac:(reflexivity) Hk).
@@ -425,6 +476,8 @@ Section ArrayBackend.
         [left; exact Hb | right; left; lia | right; right; lia].
     - intros bb o0 kk pp Hperm. eapply Mem.perm_store_1; [exact Hstore | exact Hperm].
     - eapply Mem.nextblock_store; exact Hstore.
+    - eapply Mem.store_unchanged_on; [exact Hstore|].
+      intros i _ Hc. apply Hc. reflexivity.
   Qed.
 
   Lemma list_ctor: forall c at0,
@@ -437,13 +490,13 @@ Section ArrayBackend.
     - injection E as Et Eat. right; split; symmetry; assumption.
   Qed.
 
-  Lemma caelems_len: forall m b q es xs,
-      caelems m b q es xs ->
+  Lemma caelems_len: forall W m b q es xs,
+      caelems W m b q es xs ->
       forall i, (i <= Datatypes.length es)%nat ->
       Mem.load Mint64 m b (q + 16 * Z.of_nat i + 8)
         = Some (Vlong (Int64.repr (Z.of_nat (Datatypes.length es - i)))).
   Proof.
-    intros m b q es xs Hae.
+    intros W m b q es xs Hae.
     induction Hae as [q0 Hd Hl | q0 e es0 x xs0 Hld Hln Har Hae IH]; intros i Hi.
     - simpl in Hi. assert (i = 0)%nat by lia; subst i.
       replace (q0 + 16 * Z.of_nat 0 + 8)%Z with (q0 + 8)%Z by lia. exact Hl.
@@ -454,17 +507,17 @@ Section ArrayBackend.
         simpl in Hi |- *. apply IH. lia.
   Qed.
 
-  Lemma caelems_shift: forall es xs m m' tb nb tq nq,
-      caelems m tb tq es xs ->
-      mem_incr m m' ->
+  Lemma caelems_shift: forall (W: world) es xs m (W': world) m' tb nb tq nq,
+      caelems W m tb tq es xs ->
+      LowerClightCorrect.wle backend W m W' m' ->
       (forall i, (i <= Datatypes.length es)%nat ->
           Mem.load Mptr m' nb (nq + 16 * Z.of_nat i) = Mem.load Mptr m tb (tq + 16 * Z.of_nat i)) ->
       (forall i, (i <= Datatypes.length es)%nat ->
           Mem.load Mint64 m' nb (nq + 16 * Z.of_nat i + 8)
           = Mem.load Mint64 m tb (tq + 16 * Z.of_nat i + 8)) ->
-      caelems m' nb nq es xs.
+      caelems W' m' nb nq es xs.
   Proof.
-    induction es as [|e es IH]; intros xs m m' tb nb tq nq Hae Hincr Hd Hl.
+    induction es as [|e es IH]; intros xs m W' m' tb nb tq nq Hae Hincr Hd Hl.
     - inversion Hae; subst. apply cae_nil.
       + replace nq with (nq + 16 * Z.of_nat 0)%Z by lia.
         rewrite (Hd 0%nat ltac:(simpl; lia)).
@@ -483,7 +536,7 @@ Section ArrayBackend.
         rewrite (Hl 0%nat ltac:(simpl; lia)).
         replace (tq + 16 * Z.of_nat 0 + 8)%Z with (tq + 8)%Z by lia. exact Hln.
       + eapply LowerClightCorrect.val_rel_incr; [exact Har | exact Hincr].
-      + eapply (IH xs0 m m' tb nb (tq + 16)%Z (nq + 16)%Z Hae' Hincr).
+      + eapply (IH xs0 m W' m' tb nb (tq + 16)%Z (nq + 16)%Z Hae' Hincr).
         * intros i Hi.
           replace (nq + 16 + 16 * Z.of_nat i)%Z with (nq + 16 * Z.of_nat (S i))%Z
             by (rewrite Nat2Z.inj_succ; lia).
@@ -498,13 +551,13 @@ Section ArrayBackend.
           apply Hl. simpl; lia.
   Qed.
 
-  Lemma caelems_words: forall m b q es xs,
-      caelems m b q es xs ->
+  Lemma caelems_words: forall W m b q es xs,
+      caelems W m b q es xs ->
       forall j, (0 <= j < 2 * (Z.of_nat (Datatypes.length es) + 1))%Z ->
       exists v, Mem.load Mptr m b (q + 8 * j) = Some v /\ val_casted v tvalp.
   Proof.
     assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
-    intros m b q es xs Hae.
+    intros W m b q es xs Hae.
     induction Hae as [q0 Hd Hl | q0 e es0 x xs0 Hd Hln Har Hae IH]; intros j Hj.
     - simpl in Hj.
       assert (Hj01: (j = 0 \/ j = 1)%Z) by lia; destruct Hj01 as [ -> | -> ].
@@ -527,8 +580,8 @@ Section ArrayBackend.
         split; [exact Hlv | exact Hvc].
   Qed.
 
-  Lemma caelems_term: forall m b q es xs,
-      caelems m b q es xs ->
+  Lemma caelems_term: forall W m b q es xs,
+      caelems W m b q es xs ->
       Mem.load Mptr m b (q + 16 * Z.of_nat (Datatypes.length es)) = Some (Vlong (Int64.repr 0)).
   Proof.
     induction 1 as [q0 Hd Hl | q0 e es0 x xs0 Hd Hln Har Hae IH].
@@ -563,16 +616,17 @@ Section ArrayBackend.
       split; [reflexivity | split; [reflexivity | exact Et']].
   Qed.
 
-  Lemma list_at_array_inv: forall m v x,
-      list_at m v x -> array_inv m v x.
+  Lemma list_at_array_inv: forall W m v x,
+      list_at W m v x -> array_inv W m v x.
   Proof.
-    intros m v x (b & q & es & xs & Hle & -> & Hq0 & Hfit & Hae).
+    intros W m v x (b & q & es & xs & Hown & Hle & -> & Hq0 & Hfit & Hae).
     exists b, q, es.
+    split; [exact Hown|].
     split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|]. split; [exact Hfit|].
-    split; [exact (caelems_term m b q es xs Hae)|].
+    split; [exact (caelems_term W m b q es xs Hae)|].
     split.
-    - intros k Hk. exact (caelems_len m b q es xs Hae k Hk).
-    - intros j Hj. exact (caelems_words m b q es xs Hae j Hj).
+    - intros k Hk. exact (caelems_len W m b q es xs Hae k Hk).
+    - intros j Hj. exact (caelems_words W m b q es xs Hae j Hj).
   Qed.
 
   Definition array_alloc_ok (t: S.typename) (c: S.cname) (vs: list S.value) : Prop :=
@@ -580,18 +634,21 @@ Section ArrayBackend.
       (16 * (Z.of_nat (Datatypes.length es) + 1) + 16 <= Ptrofs.max_unsigned)%Z.
 
   Lemma uci_nil_correct:
-    forall g s re g' le m,
+    forall (W: world) g s re g' le m,
       mon_ok (ccuci reg inner_uci "List" "Nil" [] g) (s, re) g' ->
-      exists le' m' x,
+      wfW W m ->
+      exists le' (W': world) m' x,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-        mem_incr m m' /\
+        LowerClightCorrect.wle backend W m W' m' /\
+        wfW W' m' /\
         eval_expr ge empty_env le' m' re x /\
-        list_at m' (S.VConstr "List" "Nil" []) x /\
+        list_at W' m' (S.VConstr "List" "Nil" []) x /\
         Ple (gen_next g) (gen_next g') /\
         (forall j, Plt j (gen_next g) -> le' ! j = le ! j) /\
         (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
-    intros g s re g' le m Hmon.
+    intros W g s re g' le m Hmon Hwfw.
+    pose proof (wfW_blocks W m Hwfw) as Hwf0.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
@@ -601,7 +658,7 @@ Section ArrayBackend.
     apply gensym_inv in Hgen as [Hp Hg1]; subst p g1.
     apply ret_inv in Hret as [Hsre Hg']. injection Hsre as Hs Hre; subst s re g'.
     destruct (exec_malloc_n le m (gen_next g) (cl 16) 16)
-      as [nb [m1 [Hmal [Hincr1 [Hple1 [Hperm1 Hnb1]]]]]];
+      as [nb [m1 [Hmal [Hincr1 [Hple1 [Hperm1 [Hnb1 [Hunmal Hnbv]]]]]]]];
       [ unfold cl; apply eval_Econst_long | reflexivity | lia |].
     set (le1 := PTree.set (gen_next g) (Vptr nb Ptrofs.zero) le) in *.
     assert (Hp1: le1 ! (gen_next g) = Some (Vptr nb Ptrofs.zero)) by apply PTree.gss.
@@ -613,7 +670,7 @@ Section ArrayBackend.
                 ltac:(unfold cl; apply eval_Econst_long)
                 ltac:(unfold cl, sem_cast, tvalp, tulong; simpl; rewrite Hptr64; reflexivity)
                 ltac:(apply val_casted_long_ptr; exact Hptr64) ltac:(lia) ltac:(lia) Hva0)
-      as [m2 [Hst0 [Hld0 [Hpres0 [Hperm0 Hnb2]]]]].
+      as [m2 [Hst0 [Hld0 [Hpres0 [Hperm0 [Hnb2 Hun0]]]]]].
     assert (Hva1: Mem.valid_access m2 Mptr nb (8 * 1) Writable).
     { split; [|rewrite HMint; simpl; exists 1%Z; lia].
       intros ofs Hofs. apply Hperm0. eapply Mem.perm_implies; [apply Hperm1|constructor].
@@ -622,22 +679,35 @@ Section ArrayBackend.
                 ltac:(unfold cl; apply eval_Econst_long)
                 ltac:(unfold cl, sem_cast, tvalp, tulong; simpl; rewrite Hptr64; reflexivity)
                 ltac:(apply val_casted_long_ptr; exact Hptr64) ltac:(lia) ltac:(lia) Hva1)
-      as [m3 [Hst1 [Hld1 [Hpres1 [Hperm1' Hnb3]]]]].
+      as [m3 [Hst1 [Hld1 [Hpres1 [Hperm1' [Hnb3 Hun1]]]]]].
     replace (8 * 0)%Z with 0%Z in Hld0 by lia.
     replace (8 * 1)%Z with 8%Z in Hld1 by lia.
-    exists le1, m3, (Vptr nb Ptrofs.zero).
+    assert (HWnb: W nb = None).
+    { destruct (W nb) eqn:E; [|reflexivity].
+      exfalso. pose proof (Hwf0 nb ltac:(congruence)) as Hlt.
+      unfold Plt, Ple in *. lia. }
+    set (W' := fun b' => if eq_block b' nb then Some karr else W b') in *.
+    assert (Hwext: wext W W').
+    { intros b0 k0 Hb0. unfold W'. destruct (eq_block b0 nb); [congruence|exact Hb0]. }
+    assert (Hun: Mem.unchanged_on (fun b0 _ => W b0 <> None) m m3).
+    { eapply Mem.unchanged_on_implies with (P := fun b0 _ => b0 <> nb).
+      - eapply Mem.unchanged_on_trans; [exact Hunmal|].
+        eapply Mem.unchanged_on_trans; [exact Hun0 | exact Hun1].
+      - intros b0 ofs Hb0 _. congruence. }
+    exists le1, W', m3, (Vptr nb Ptrofs.zero).
     split; [eapply aexec_seq; [exact Hmal | eapply aexec_seq; [exact Hst0 | exact Hst1]]|].
+    split; [split; [exact Hwext | exact Hun]|].
     split.
-    { intros ch bb o v Hl.
-      assert (Hbb: bb <> nb).
-      { intro; subst bb. apply Mem.load_valid_access in Hl. destruct Hl as [Hr _].
-        specialize (Hr o ltac:(pose proof (size_chunk_pos ch); lia)).
-        apply Mem.perm_valid_block in Hr. unfold Mem.valid_block, Plt, Ple in *. lia. }
-      rewrite (Hpres1 ch bb o (or_introl Hbb)).
-      rewrite (Hpres0 ch bb o (or_introl Hbb)). apply Hincr1; exact Hl. }
+    { eapply wfW_step; [| exact Hwfw | split; [exact Hwext | exact Hun] ].
+      intros b0 Hb0. unfold W' in Hb0. destruct (eq_block b0 nb).
+      - subst b0. rewrite Hnb3, Hnb2. exact Hnbv.
+      - pose proof (Hwf0 b0 Hb0) as Hlt.
+        pose proof (Mem.unchanged_on_nextblock _ _ _ Hun) as Hn.
+        unfold Plt, Ple in *. lia. }
     split; [apply eval_Etempvar; exact Hp1|].
     split.
     { exists nb, 0%Z, (@nil S.value), (@nil val).
+      split; [unfold W'; destruct (eq_block nb nb); congruence|].
       split; [reflexivity|]. split; [reflexivity|]. split; [lia|]. split; [simpl; lia|].
       apply cae_nil.
       - replace (0 + 0)%Z with 0%Z by lia.
@@ -649,7 +719,7 @@ Section ArrayBackend.
   Qed.
 
   Lemma uci_cons_correct:
-    forall he te hv tv hx tx g s re g' le m,
+    forall (W: world) he te hv tv hx tx g s re g' le m,
       mon_ok (ccuci reg inner_uci "List" "Cons" [he; te] g) (s, re) g' ->
       typeof he = tvalp ->
       (forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) -> mem_incr m m2 ->
@@ -657,26 +727,29 @@ Section ArrayBackend.
       typeof te = tvalp ->
       (forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) -> mem_incr m m2 ->
           eval_expr ge empty_env le2 m2 te tx) ->
-      grel m hv hx ->
-      list_at m tv tx ->
+      grel W m hv hx ->
+      list_at W m tv tx ->
       S.value_has_type hv elt ->
       S.value_has_type tv "List" ->
       array_alloc_ok "List" "Cons" [hv; tv] ->
-      exists le' m' x,
+      wfW W m ->
+      exists le' (W': world) m' x,
         Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-        mem_incr m m' /\
+        LowerClightCorrect.wle backend W m W' m' /\
+        wfW W' m' /\
         eval_expr ge empty_env le' m' re x /\
-        list_at m' (S.VConstr "List" "Cons" [hv; tv]) x /\
+        list_at W' m' (S.VConstr "List" "Cons" [hv; tv]) x /\
         Ple (gen_next g) (gen_next g') /\
         (forall j, Plt j (gen_next g) -> le' ! j = le ! j) /\
         (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
-    intros he te hv tv hx tx g s re g' le m Hmon Htyhe Hhe Htyte Hte Hhvr Htvr Hhvt Htvt Halloc.
+    intros W he te hv tv hx tx g s re g' le m Hmon Htyhe Hhe Htyte Hte Hhvr Htvr Hhvt Htvt Halloc Hwfw.
+    pose proof (wfW_blocks W m Hwfw) as Hwf0.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hszc: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
-    destruct Htvr as (tb & tq & es_t & xs_t & Hlit & Htx & Htq0 & Htfit & Haetb).
+    destruct Htvr as (tb & tq & es_t & xs_t & Hownt & Hlit & Htx & Htq0 & Htfit & Haetb).
     rewrite Htx in *.
     assert (Hhxcast: val_casted hx tvalp)
       by (eapply LowerClightCorrect.val_rel_casted; exact Hhvr).
@@ -691,7 +764,7 @@ Section ArrayBackend.
     assert (HLb: (16 * L + 48 <= Ptrofs.max_unsigned)%Z) by lia.
     fold Lt in Htfit; fold L in Htfit.
     assert (Hlen0: Mem.load Mptr m tb (tq + 8) = Some (Vlong (Int64.repr L))).
-    { rewrite HMint. pose proof (caelems_len m tb tq es_t xs_t Haetb 0%nat ltac:(lia)) as Hl0.
+    { rewrite HMint. pose proof (caelems_len W m tb tq es_t xs_t Haetb 0%nat ltac:(lia)) as Hl0.
       replace (tq + 16 * Z.of_nat 0 + 8)%Z with (tq + 8)%Z in Hl0 by lia.
       fold Lt in Hl0. rewrite Nat.sub_0_r in Hl0. fold L in Hl0. exact Hl0. }
     unfold ccuci in Hmon.
@@ -722,7 +795,7 @@ Section ArrayBackend.
     destruct Hord as (Og & Othp & Ohlp & Olwc & Ownp & Ondp & Odsp & Ospix & Oixg').
     assert (Htbnb: forall nb, Ple (Mem.nextblock m) nb -> tb <> nb).
     { intros nb0 Hnb0 Heq; subst nb0.
-      pose proof (caelems_len m tb tq es_t xs_t Haetb 0%nat ltac:(lia)) as Hl0.
+      pose proof (caelems_len W m tb tq es_t xs_t Haetb 0%nat ltac:(lia)) as Hl0.
       apply Mem.load_valid_access in Hl0. destruct Hl0 as [Hr _].
       specialize (Hr (tq + 16 * Z.of_nat 0 + 8)%Z ltac:(simpl; lia)).
       apply Mem.perm_valid_block in Hr. unfold Mem.valid_block, Plt, Ple in *. lia. }
@@ -747,7 +820,7 @@ Section ArrayBackend.
     destruct (exec_malloc_n le4 m np
                 (Ebinop Omul (cl 16) (Ebinop Oadd (Etempvar lp tulong) (cl 2) tulong) tulong)
                 (16 * (L + 2)))
-      as [nb [m1 [Hmal [Hincr1 [Hplenb [Hperm1 Hnb1]]]]]];
+      as [nb [m1 [Hmal [Hincr1 [Hplenb [Hperm1 [Hnb1 [Hunmal Hnbv]]]]]]]];
       [ exact Hmalloc_eval | reflexivity | lia |].
     pose proof (Htbnb nb Hplenb) as Hne.
     set (le5 := PTree.set np (Vptr nb Ptrofs.zero) le4) in *.
@@ -771,7 +844,7 @@ Section ArrayBackend.
                 ltac:(apply eval_Etempvar; exact Hle5hp)
                 ltac:(exact (ArrayCopy.sem_cast_tvalp_self Hptr64 hx m1 Hhxcast))
                 Hhxcast ltac:(lia) ltac:(lia) Hva0)
-      as [m2 [Hst0 [Hld0 [Hpres0 [Hperm0 Hnb2]]]]].
+      as [m2 [Hst0 [Hld0 [Hpres0 [Hperm0 [Hnb2 Hun0]]]]]].
     assert (Hva1: Mem.valid_access m2 Mptr nb (8 * 1) Writable).
     { split; [|rewrite HMint; simpl; exists 1%Z; lia].
       intros ofs Hofs. apply Hperm0. eapply Mem.perm_implies; [apply Hperm1|constructor].
@@ -784,7 +857,7 @@ Section ArrayBackend.
                        | apply sem_add_repr ])
                 ltac:(unfold cl, sem_cast, tvalp, tulong; simpl; rewrite Hptr64; reflexivity)
                 ltac:(apply val_casted_long_ptr; exact Hptr64) ltac:(lia) ltac:(lia) Hva1)
-      as [m3 [Hst1 [Hld1 [Hpres1 [Hperm1' Hnb3]]]]].
+      as [m3 [Hst1 [Hld1 [Hpres1 [Hperm1' [Hnb3 Hun1]]]]]].
     set (le6 := PTree.set dp (Vptr nb (Ptrofs.repr 16)) le5) in *.
     set (le7 := PTree.set sp (Vptr tb (Ptrofs.repr tq)) le6) in *.
     set (le8 := PTree.set ix (Vlong (Int64.repr 0)) le7) in *.
@@ -811,7 +884,7 @@ Section ArrayBackend.
     { intros j Hj.
       assert (Hjw: (0 <= j < 2 * (Z.of_nat Lt + 1))%Z)
         by (rewrite Nat2Z.inj_mul, Nat2Z.inj_add in Hj; lia).
-      destruct (caelems_words m tb tq es_t xs_t Haetb j Hjw) as [v [Hlv Hvc]].
+      destruct (caelems_words W m tb tq es_t xs_t Haetb j Hjw) as [v [Hlv Hvc]].
       exists v. split; [|exact Hvc].
       rewrite (Hpres1 Mptr tb (tq + 8 * j) (or_introl Hne)).
       rewrite (Hpres0 Mptr tb (tq + 8 * j) (or_introl Hne)).
@@ -823,8 +896,21 @@ Section ArrayBackend.
                 ltac:(rewrite Nat2Z.inj_mul, Nat2Z.inj_add; fold L; lia)
                 ltac:(rewrite Nat2Z.inj_mul, Nat2Z.inj_add; fold L; lia)
                 Hperm3 Hsrc3)
-      as (le' & m4 & Hcopy & Hcopyld & Hpresb & Hpresd & Hframe & Hnbm4).
-    exists le', m4, (Vptr nb Ptrofs.zero).
+      as (le' & m4 & Hcopy & Hcopyld & Hpresb & Hpresd & Hframe & Hnbm4 & Huncopy).
+    assert (HWnb: W nb = None).
+    { destruct (W nb) eqn:E; [|reflexivity].
+      exfalso. pose proof (Hwf0 nb ltac:(congruence)) as Hlt.
+      unfold Plt, Ple in *. lia. }
+    set (W' := fun b' => if eq_block b' nb then Some karr else W b') in *.
+    assert (Hwext: wext W W').
+    { intros b0 k0 Hb0. unfold W'. destruct (eq_block b0 nb); [congruence|exact Hb0]. }
+    assert (Hun: Mem.unchanged_on (fun b0 _ => W b0 <> None) m m4).
+    { eapply Mem.unchanged_on_implies with (P := fun b0 _ => b0 <> nb).
+      - eapply Mem.unchanged_on_trans; [exact Hunmal|].
+        eapply Mem.unchanged_on_trans; [exact Hun0|].
+        eapply Mem.unchanged_on_trans; [exact Hun1 | exact Huncopy].
+      - intros b0 ofs Hb0 _. congruence. }
+    exists le', W', m4, (Vptr nb Ptrofs.zero).
     assert (Hincr_m4: mem_incr m m4).
     { intros ch bb o v Hl.
       assert (Hbbnb: bb <> nb).
@@ -837,7 +923,7 @@ Section ArrayBackend.
     assert (Hword: forall jj, (0 <= jj < 2 * (L + 1))%Z ->
               Mem.load Mptr m4 nb (16 + 8 * jj) = Mem.load Mptr m tb (tq + 8 * jj)).
     { intros jj Hjj.
-      destruct (caelems_words m tb tq es_t xs_t Haetb jj ltac:(fold L; lia)) as [v [Hv _]].
+      destruct (caelems_words W m tb tq es_t xs_t Haetb jj ltac:(fold L; lia)) as [v [Hv _]].
       rewrite (Hcopyld jj
         ltac:(rewrite Nat2Z.inj_mul, Nat2Z.inj_add; fold L; lia)).
       rewrite (Hpres1 Mptr tb (tq + 8 * jj) (or_introl Hne)).
@@ -899,7 +985,16 @@ Section ArrayBackend.
       replace (Ptrofs.add Ptrofs.zero (Ptrofs.repr (8 * 2))) with (Ptrofs.repr 16) in *
         by (rewrite Ptrofs.add_zero_l; f_equal; lia).
       exact Hcopy. }
-    split; [exact Hincr_m4|].
+    assert (Hstep: LowerClightCorrect.wle backend W m W' m4)
+      by (split; [exact Hwext | exact Hun]).
+    split; [exact Hstep|].
+    split.
+    { eapply wfW_step; [| exact Hwfw | split; [exact Hwext | exact Hun] ].
+      intros b0 Hb0. unfold W' in Hb0. destruct (eq_block b0 nb).
+      - subst b0. rewrite Hnbm4, Hnb3, Hnb2. exact Hnbv.
+      - pose proof (Hwf0 b0 Hb0) as Hlt.
+        pose proof (Mem.unchanged_on_nextblock _ _ _ Hun) as Hn.
+        unfold Plt, Ple in *. lia. }
     split.
     { apply eval_Etempvar. rewrite (Hframe np ltac:(unfold Plt,Ple in *; lia)).
       unfold le8, le7, le6. rewrite PTree.gso by (unfold Plt, Ple in *; lia).
@@ -907,6 +1002,7 @@ Section ArrayBackend.
       rewrite PTree.gso by (unfold Plt, Ple in *; lia). exact Hle5np. }
     split.
     { exists nb, 0%Z, (hv :: es_t), (hx :: xs_t).
+      split; [unfold W'; destruct (eq_block nb nb); congruence|].
       split; [exact Hes|]. split; [reflexivity|]. split; [lia|].
       split;
         [ change (Datatypes.length (hv :: es_t)) with (S (Datatypes.length es_t));
@@ -914,9 +1010,9 @@ Section ArrayBackend.
       eapply cae_cons with (x := hx).
       - replace (0 + 0)%Z with 0%Z by lia. exact Hhd.
       - replace (0 + 8)%Z with 8%Z by lia. exact Hln.
-      - eapply LowerClightCorrect.val_rel_incr; [exact Hhvr | exact Hincr_m4].
+      - eapply LowerClightCorrect.val_rel_incr; [exact Hhvr | exact Hstep].
       - replace (0 + 16)%Z with 16%Z by lia.
-        eapply (caelems_shift es_t xs_t m m4 tb nb tq 16 Haetb Hincr_m4).
+        eapply (caelems_shift W es_t xs_t m W' m4 tb nb tq 16 Haetb Hstep).
         + intros i Hi. fold Lt in Hi. exact (proj1 (Hcopyld' i Hi)).
         + intros i Hi. fold Lt in Hi.
           rewrite <- HMint. exact (proj2 (Hcopyld' i Hi)). }
@@ -992,25 +1088,26 @@ Section ArrayBackend.
     exact (LowerClightDefault.deref_tvalp_inv _ _ _ _ _ Hderef).
   Qed.
 
-  Lemma list_at_grel: forall es m v x,
-      list_elems v = Some es -> list_at m v x -> grel m v x.
+  Lemma list_at_grel: forall es (W: world) m v x,
+      list_elems v = Some es -> list_at W m v x -> grel W m v x.
   Proof.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HMint: Mptr = Mint64) by (unfold Mptr; rewrite Hptr64; reflexivity).
-    induction es as [|e es IH]; intros m v x Hle Hla;
-      pose proof (list_at_array_inv m v x Hla) as HAI.
+    induction es as [|e es IH]; intros W m v x Hle Hla;
+      pose proof (list_at_array_inv W m v x Hla) as HAI.
     - destruct (list_elems_inv v [] Hle) as [[Hv _] | (h & t & es' & _ & Hbad & _)];
         [|discriminate Hbad].
       subst v.
-      destruct Hla as (b & q & es0 & xs0 & Hle0 & Hx & Hq0 & Hfit & Hae).
+      destruct Hla as (b & q & es0 & xs0 & Hown & Hle0 & Hx & Hq0 & Hfit & Hae).
       injection Hle0 as Hle0. subst es0. subst x.
       inversion Hae as [q1 Hd Hl|]; subst.
-      constructor.
+      eapply LowerClightCorrect.vr_constr with (ws := @nil val).
       + apply val_casted_ptr_ptr.
-      + intros m' Hincr. apply inv_top_list.
+      + rewrite vbackend_karr; intros W' m' Hincr. apply inv_top_list.
         eapply array_inv_incr; [exact HAI | exact Hincr].
-      + intros m' Hincr.
+      + constructor.
+      + rewrite vbackend_karr; intros W' m' Hincr.
         intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
                Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
         pose proof (find_lbr_hit reg "List" lbrs pre post "Nil"
@@ -1041,9 +1138,8 @@ Section ArrayBackend.
           rewrite ArrayCopy.ptrofs_add_repr.
           rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by (simpl in Hfit; lia).
           replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
-          apply Hincr; exact Hl. }
-        exists (@nil val), le2.
-        split; [constructor|].
+          eapply awle_load; [exact Hincr | exact Hown | exact Hl]. }
+        exists le2.
         split; [constructor|].
         split; [intros j _ Hj; apply Hframe2; exact Hj|].
         intros le' m'' x' Hexec Hev' Hfr.
@@ -1059,7 +1155,7 @@ Section ArrayBackend.
         assert (HjN: Plt j N) by (unfold N, Plt, Ple in *; lia).
         rewrite PTree.gso by (unfold N, Plt in *; lia).
         rewrite (Hfr j Hj). apply Hframe2; exact HjN.
-      + intros m' Hincr.
+      + rewrite vbackend_karr; intros W' m' Hincr.
         intros nbody scrut_e lbrs sd def_e g sbody res_e g' le Hmon Hev Halldist Hnb.
         pose proof (find_lbr_miss reg "List" lbrs "Nil" Halldist) as Hfind.
         rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
@@ -1087,7 +1183,7 @@ Section ArrayBackend.
           rewrite ArrayCopy.ptrofs_add_repr.
           rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by (simpl in Hfit; lia).
           replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
-          apply Hincr; exact Hl. }
+          eapply awle_load; [exact Hincr | exact Hown | exact Hl]. }
         exists le2.
         split; [intros j Hj; apply Hframe2; exact Hj|].
         intros le' m'' x' Hexec Hev' Hfr.
@@ -1106,7 +1202,7 @@ Section ArrayBackend.
     - destruct (list_elems_inv v (e :: es) Hle)
         as [[_ Hbad] | (h & t & es' & Hv & Hees & Het)]; [discriminate Hbad|].
       injection Hees as Hhe Hese. subst h es'. subst v.
-      destruct Hla as (b & q & es0 & xs0 & Hle0 & Hx & Hq0 & Hfit & Hae).
+      destruct Hla as (b & q & es0 & xs0 & Hown & Hle0 & Hx & Hq0 & Hfit & Hae).
       rewrite Hle in Hle0. injection Hle0 as Hle0. subst es0. subst x.
       inversion Hae as [|q1 e1 es1 hx xs1 Hhd Hln Hgh Haet]; subst.
       set (LEN := Z.of_nat (S (Datatypes.length es))) in *.
@@ -1116,18 +1212,21 @@ Section ArrayBackend.
       assert (Hqfit: (q + 16 <= Ptrofs.max_unsigned)%Z).
       { change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
         rewrite Nat2Z.inj_succ in Hfit. lia. }
-      assert (Htla: list_at m t (Vptr b (Ptrofs.repr (q + 16)))).
+      assert (Htla: list_at W m t (Vptr b (Ptrofs.repr (q + 16)))).
       { exists b, (q + 16)%Z, es, xs1.
+        split; [exact Hown|].
         split; [exact Het|]. split; [reflexivity|]. split; [lia|].
         split; [| exact Haet].
         change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
         rewrite Nat2Z.inj_succ in Hfit. lia. }
-      pose proof (IH m t (Vptr b (Ptrofs.repr (q + 16))) Het Htla) as Hgt.
-      constructor.
+      pose proof (IH W m t (Vptr b (Ptrofs.repr (q + 16))) Het Htla) as Hgt.
+      eapply LowerClightCorrect.vr_constr
+        with (ws := [hx; Vptr b (Ptrofs.repr (q + 16))]).
       + apply val_casted_ptr_ptr.
-      + intros m' Hincr. apply inv_top_list.
+      + rewrite vbackend_karr; intros W' m' Hincr. apply inv_top_list.
         eapply array_inv_incr; [exact HAI | exact Hincr].
-      + intros m' Hincr.
+      + constructor; [exact Hgh|]. constructor; [exact Hgt|]. constructor.
+      + rewrite vbackend_karr; intros W' m' Hincr.
         intros nbody scrut_e lbrs pre post binds sb eb sd def_e g sbody res_e g' le
                Hmon Hev Hsplit Hpre Hlenb Hbnd Hnd Hplt Hnb.
         pose proof (find_lbr_hit reg "List" lbrs pre post "Cons"
@@ -1181,12 +1280,8 @@ Section ArrayBackend.
           rewrite ArrayCopy.ptrofs_add_repr.
           rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
           replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
-          apply Hincr; exact Hln. }
-        exists [hx; Vptr b (Ptrofs.repr (q + 16))], le4.
-        split.
-        { constructor; [eapply LowerClightCorrect.val_rel_incr; [exact Hgh | exact Hincr]|].
-          constructor; [eapply LowerClightCorrect.val_rel_incr; [exact Hgt | exact Hincr]|].
-          constructor. }
+          eapply awle_load; [exact Hincr | exact Hown | exact Hln]. }
+        exists le4.
         split.
         { constructor; [exact Hle4hid|]. constructor; [exact Hle4tid|]. constructor. }
         split; [exact Hframe4|].
@@ -1204,7 +1299,8 @@ Section ArrayBackend.
               apply (aload_slot le2 m' N b (Ptrofs.repr q) 0 hx); [exact Hle2sv | lia |].
               rewrite ArrayCopy.ptrofs_add_repr.
               rewrite (Ptrofs.unsigned_repr (q + 8 * 0)) by lia.
-              replace (q + 8 * 0)%Z with q by lia. apply Hincr; exact Hhd. }
+              replace (q + 8 * 0)%Z with q by lia.
+              eapply awle_load; [exact Hincr | exact Hown | exact Hhd]. }
             eapply aexec_seq.
             { apply exec_Sset.
               pose proof (eval_ptr_add le3 m' N b (Ptrofs.repr q) 2 Hle3sv ltac:(lia)) as Hpa.
@@ -1217,7 +1313,7 @@ Section ArrayBackend.
         assert (HjN: Plt j N) by (unfold N, Plt, Ple in *; lia).
         rewrite PTree.gso by (unfold N, Plt in *; lia).
         rewrite (Hfr j Hj). apply Hframe4; [exact Hjn | exact HjN].
-      + intros m' Hincr.
+      + rewrite vbackend_karr; intros W' m' Hincr.
         intros nbody scrut_e lbrs sd def_e g sbody res_e g' le Hmon Hev Halldist Hnb.
         pose proof (find_lbr_miss reg "List" lbrs "Cons" Halldist) as Hfind.
         rewrite uei_top_list in Hmon. unfold ccuei in Hmon.
@@ -1245,7 +1341,7 @@ Section ArrayBackend.
           rewrite ArrayCopy.ptrofs_add_repr.
           rewrite (Ptrofs.unsigned_repr (q + 8 * 1)) by lia.
           replace (q + 8 * 1)%Z with (q + 8)%Z by lia. rewrite HMint.
-          apply Hincr; exact Hln. }
+          eapply awle_load; [exact Hincr | exact Hown | exact Hln]. }
         exists le2.
         split; [intros j Hj; apply Hframe2; exact Hj|].
         intros le' m'' x' Hexec Hev' Hfr.
@@ -1289,11 +1385,11 @@ Section ArrayBackend.
   Notation exec_skip_inv := (LowerClightCorrect.exec_skip_inv ge).
   Notation exec_ite_inv := (LowerClightCorrect.exec_ite_inv ge).
 
-  Lemma probe_cons: forall m h t b q eb,
+  Lemma probe_cons: forall W m h t b q eb,
       (0 <= q)%Z -> (q + 16 <= Ptrofs.max_unsigned)%Z ->
-      grel m (S.VConstr "List" "Cons" [h; t]) (Vptr b (Ptrofs.repr q)) ->
+      grel W m (S.VConstr "List" "Cons" [h; t]) (Vptr b (Ptrofs.repr q)) ->
       exists w0 w1 le0,
-        grel m h w0 /\ grel m t w1 /\
+        grel W m h w0 /\ grel W m t w1 /\
         le0 ! 2%positive = Some w0 /\ le0 ! 3%positive = Some w1 /\
         (forall x', eval_expr ge empty_env le0 m eb x' ->
            exists wh le3,
@@ -1302,7 +1398,7 @@ Section ArrayBackend.
              le3 ! 3%positive = Some (Vptr b (Ptrofs.repr (q + 16))) /\
              eval_expr ge empty_env le3 m eb x').
   Proof.
-    intros m h t b q eb Hq0 Hqb GREL.
+    intros W m h t b q eb Hq0 Hqb GREL.
     assert (HIM: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
     set (psc := Etempvar 1%positive tvalp) in *.
@@ -1327,8 +1423,9 @@ Section ArrayBackend.
     { rewrite uei_top_list. unfold ccuei. eexists. reflexivity. }
     assert (Hev: eval_expr ge empty_env ple m psc (Vptr b (Ptrofs.repr q)))
       by (apply eval_Etempvar; apply PTree.gss).
-    pose proof (LowerClightCorrect.val_rel_hit reg fenv ge uei_top uai inv_top m "List" "Cons" [h; t]
-                  (Vptr b (Ptrofs.repr q)) GREL m (mem_incr_refl m)) as HIT.
+    destruct (LowerClightCorrect.val_rel_hit reg fenv ge uei_top uai backend vbackend inv_top
+                W m "List" "Cons" [h; t] (Vptr b (Ptrofs.repr q)) GREL) as (ws & Hws & HIT0).
+    pose proof (HIT0 W m (LowerClightCorrect.wlek_nil backend _ W m)) as HIT.
     destruct (HIT 4%positive psc plbrs [] [] pbinds Sskip eb Sskip pbad pg psbody
                 (Etempvar 6%positive tvalp) _ ple Hmon Hev eq_refl (Forall_nil _)
                 eq_refl ltac:(simpl; unfold Int.max_signed; simpl; lia)
@@ -1336,7 +1433,7 @@ Section ArrayBackend.
                 ltac:(intros i Hi; simpl in Hi; unfold pg, Plt;
                       destruct Hi as [<-|[<-|F]]; [simpl; lia | simpl; lia | contradiction])
                 (Ple_refl _))
-      as (ws & le0 & Hws & Hbind & Hfr0 & Hsim).
+      as (le0 & Hbind & Hfr0 & Hsim).
     inversion Hws as [|h0 w0 t0 ws1 Hgh Hws1]; subst.
     inversion Hws1 as [|t1 w1 ? ws2 Hgt Hws2]; subst.
     inversion Hws2; subst.
@@ -1410,19 +1507,20 @@ Section ArrayBackend.
       exact Hevr.
   Qed.
 
-  Lemma grel_list_inv: forall es m v x,
-      list_elems v = Some es -> grel m v x -> list_at m v x.
+  Lemma grel_list_inv: forall es (W: world) m v x,
+      list_elems v = Some es -> grel W m v x -> list_at W m v x.
   Proof.
     assert (HPM: Ptrofs.max_unsigned = 18446744073709551615%Z) by reflexivity.
-    induction es as [|e es IH]; intros m v x Hle GREL.
+    induction es as [|e es IH]; intros W m v x Hle GREL.
     - destruct (list_elems_inv v [] Hle) as [[Hv _] | (h & t & es' & _ & Hbad & _)];
         [|discriminate Hbad].
       subst v.
-      destruct (proj1 (inv_top_list m "Nil" [] x)
-                  (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai inv_top m _ _ _ x GREL))
-        as (b & q & es0 & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & _).
+      destruct (proj1 (inv_top_list W m "Nil" [] x)
+                  (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai backend vbackend inv_top W m _ _ _ x GREL))
+        as (b & q & es0 & Hown & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & _).
       injection Hle0 as Hle0. subst es0. subst x.
       exists b, q, (@nil S.value), (@nil val).
+      split; [exact Hown|].
       split; [reflexivity|]. split; [reflexivity|]. split; [exact Hq0|].
       split; [exact Hfit|].
       apply cae_nil.
@@ -1435,27 +1533,27 @@ Section ArrayBackend.
     - destruct (list_elems_inv v (e :: es) Hle)
         as [[_ Hbad] | (h & t & es' & Hv & Hees & Het)]; [discriminate Hbad|].
       injection Hees as Hhe Hese. subst h es'. subst v.
-      destruct (proj1 (inv_top_list m "Cons" [e; t] x)
-                  (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai inv_top m _ _ _ x GREL))
-        as (b & q & es0 & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & Hwds).
+      destruct (proj1 (inv_top_list W m "Cons" [e; t] x)
+                  (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai backend vbackend inv_top W m _ _ _ x GREL))
+        as (b & q & es0 & Hown & Hle0 & Hx & Hq0 & Hfit & Hterm & Hlen & Hwds).
       rewrite Hle in Hle0. injection Hle0 as Hle0. subst es0. subst x.
       change (Datatypes.length (e :: es)) with (S (Datatypes.length es)) in Hfit.
       rewrite Nat2Z.inj_succ in Hfit.
       assert (Hqb: (q + 16 <= Ptrofs.max_unsigned)%Z) by lia.
-      destruct (probe_cons m e t b q (Etempvar 2%positive tvalp) Hq0 Hqb GREL)
+      destruct (probe_cons W m e t b q (Etempvar 2%positive tvalp) Hq0 Hqb GREL)
         as (w0 & w1 & le0 & Hgh & Hgt & Hb0 & Hb1 & Hbridge).
       destruct (Hbridge w0 ltac:(apply eval_Etempvar; exact Hb0))
         as (wh & le3 & Hload & Hle32 & _ & Hevr).
       apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hevr.
       rewrite Hle32 in Hevr. injection Hevr as Hevr. subst wh.
-      destruct (probe_cons m e t b q (Etempvar 3%positive tvalp) Hq0 Hqb GREL)
+      destruct (probe_cons W m e t b q (Etempvar 3%positive tvalp) Hq0 Hqb GREL)
         as (u0 & u1 & le0' & Hgh' & Hgt' & Hb0' & Hb1' & Hbridge').
       destruct (Hbridge' u1 ltac:(apply eval_Etempvar; exact Hb1'))
         as (wh' & le3' & _ & _ & Hle33 & Hevr').
       apply (LowerClightCorrect.eval_Etempvar_inv ge) in Hevr'.
       rewrite Hle33 in Hevr'. injection Hevr' as Hevr'. subst u1.
-      destruct (IH m t (Vptr b (Ptrofs.repr (q + 16))) Het Hgt')
-        as (b' & q' & es1 & xs1 & Hle1 & Hx1 & Hq1 & Hfit1 & Hae1).
+      destruct (IH W m t (Vptr b (Ptrofs.repr (q + 16))) Het Hgt')
+        as (b' & q' & es1 & xs1 & Hown1 & Hle1 & Hx1 & Hq1 & Hfit1 & Hae1).
       rewrite Het in Hle1. injection Hle1 as Hle1. subst es1.
       injection Hx1 as Hxb Hxq. subst b'.
       assert (Hqq: q' = (q + 16)%Z).
@@ -1464,6 +1562,7 @@ Section ArrayBackend.
         rewrite !Ptrofs.unsigned_repr in Hxq by lia. symmetry; exact Hxq. }
       subst q'.
       exists b, q, (e :: es), (w0 :: xs1).
+      split; [exact Hown|].
       split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|].
       split; [change (Datatypes.length (e :: es)) with (S (Datatypes.length es));
               rewrite Nat2Z.inj_succ; lia|].
@@ -1491,21 +1590,23 @@ Section ArrayBackend.
       t <> "List" ->
       mon_ok (inner_uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
-      forall le m vs xs,
+      forall le (W: world) m vs xs,
+        wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
                    forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
                                   mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (grel m) vs xs ->
+        Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
           alloc_ok t c vs ->
-        exists le' m' x,
+        exists le' (W': world) m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
+          wpresW W m W' m' /\
+          wfW W' m' /\
           eval_expr ge empty_env le' m' re x /\
-          grel m' (S.VConstr t c vs) x /\
+          grel W' m' (S.VConstr t c vs) x /\
           Ple (gen_next g) (gen_next g') /\
           LowerClightCorrect.le_incr (gen_next g) le le' /\
           (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
@@ -1514,34 +1615,39 @@ Section ArrayBackend.
     forall t c exs g s re g',
       mon_ok (ccuci reg inner_uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
-      forall le m vs xs,
+      forall le (W: world) m vs xs,
+        wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
                    forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
                                   mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (grel m) vs xs ->
+        Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
           Forall (S.wf_value reg) vs ->
           alloc_ok t c vs ->
-        exists le' m' x,
+        exists le' (W': world) m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-          mem_incr m m' /\
+          wpresW W m W' m' /\
+          wfW W' m' /\
           eval_expr ge empty_env le' m' re x /\
-          grel m' (S.VConstr t c vs) x /\
+          grel W' m' (S.VConstr t c vs) x /\
           Ple (gen_next g) (gen_next g') /\
           LowerClightCorrect.le_incr (gen_next g) le le' /\
           (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
-    intros t c exs g s re g' Hmon Hsmall le m vs xs Hflds Hvr argtypes Hhc Hwt Hwf Halloc.
+    intros t c exs g s re g' Hmon Hsmall le W m vs xs Hwf0 Hflds Hvr argtypes Hhc Hwt Hwf Halloc.
     destruct (String.eqb t "List") eqn:EList.
     - apply String.eqb_eq in EList; subst t.
       destruct (list_ctor c argtypes Hhc) as [[Ec Eat]|[Ec Eat]]; subst c argtypes.
       + inversion Hwt; subst. inversion Hvr; subst. inversion Hflds; subst.
-        destruct (uci_nil_correct g s re g' le m Hmon)
-          as (le' & m' & x & Hexec & Hincr & Hev & Hla & Hple & Hfr & Hri).
-        exists le', m', x.
-        split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
+        destruct (uci_nil_correct W g s re g' le m Hmon Hwf0)
+          as (le' & W' & m' & x & Hexec & Hincr & Hwf' & Hev & Hla & Hple & Hfr & Hri).
+        exists le', W', m', x.
+        split; [exact Hexec|].
+        split; [apply LowerClightCorrect.wle_wpres; exact Hincr|].
+        split; [exact Hwf'|].
+        split; [exact Hev|].
         split; [eapply list_at_grel; [reflexivity | exact Hla]|].
         split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
       + inversion Hwt as [|hv ? vs1 ? Hhvt Hwt2]; subst.
@@ -1555,24 +1661,29 @@ Section ArrayBackend.
         inversion Hflds3; subst.
         destruct Hhe_ as [Htyhe Hhe]. destruct Hte_ as [Htyte Hte].
         inversion Htvt as [tt0 tc0 targs0 Hvht |]; subst.
-        destruct (proj1 (inv_top_list m tc0 targs0 tx)
-                    (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai inv_top m _ _ _ tx Htvr))
-          as (bt & qt & est & Hest & _).
-        pose proof (grel_list_inv est m _ tx Hest Htvr) as Htla.
-        destruct (uci_cons_correct he te hv (S.VConstr "List" tc0 targs0) hx tx
+        destruct (proj1 (inv_top_list W m tc0 targs0 tx)
+                    (LowerClightCorrect.val_rel_open reg fenv ge uei_top uai backend vbackend inv_top
+                       W m _ _ _ tx Htvr))
+          as (bt & qt & est & _ & Hest & _).
+        pose proof (grel_list_inv est W m _ tx Hest Htvr) as Htla.
+        destruct (uci_cons_correct W he te hv (S.VConstr "List" tc0 targs0) hx tx
                     g s re g' le m Hmon Htyhe Hhe Htyte Hte Hhvr Htla Hhvt Htvt
-                    (alloc_ok_list "Cons" _ Halloc))
-          as (le' & m' & x & Hexec & Hincr & Hev & Hla & Hple & Hfr & Hri).
-        exists le', m', x.
-        split; [exact Hexec|]. split; [exact Hincr|]. split; [exact Hev|].
+                    (alloc_ok_list "Cons" _ Halloc) Hwf0)
+          as (le' & W' & m' & x & Hexec & Hincr & Hwf' & Hev & Hla & Hple & Hfr & Hri).
+        exists le', W', m', x.
+        split; [exact Hexec|].
+        split; [apply LowerClightCorrect.wle_wpres; exact Hincr|].
+        split; [exact Hwf'|].
+        split; [exact Hev|].
         split.
-        { destruct Hla as (bb & qq & ess & xss & Hless & Hrest).
+        { destruct Hla as (bb & qq & ess & xss & Hoo & Hless & Hrest).
           eapply list_at_grel;
-            [exact Hless | exists bb, qq, ess, xss; split; [exact Hless | exact Hrest]]. }
+            [exact Hless
+            | exists bb, qq, ess, xss; split; [exact Hoo | split; [exact Hless | exact Hrest]]]. }
         split; [exact Hple|]. split; [exact Hfr|]. exact Hri.
     - assert (HtL: t <> "List") by (apply String.eqb_neq; exact EList).
       unfold ccuci in Hmon. rewrite EList in Hmon.
-      exact (inner_uci_correct t c exs g s re g' HtL Hmon Hsmall le m vs xs
+      exact (inner_uci_correct t c exs g s re g' HtL Hmon Hsmall le W m vs xs Hwf0
                Hflds Hvr argtypes Hhc Hwt Hwf Halloc).
   Qed.
 
@@ -1631,17 +1742,20 @@ Section ArrayBackend.
       S.lookup_fun Phi f = Some (xs, body, tlab) -> exp_wf reg body.
 
   Hypothesis forward_sim_funcall_custom:
-    forall f fid n fd xs body tlab vs v m vals,
+    forall f fid n fd xs body tlab vs v (W: world) m vals,
       S.lookup_fun Phi f = Some (xs, body, tlab) ->
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
       S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
-      Forall2 (grel m) vs vals ->
-      exists m' vres,
+      Forall2 (grel W m) vs vals ->
+      wfW W m ->
+      exists (W': world) m' vres,
         has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
-          mem_incr m m' /\ grel m' v vres.
+          wpresW W m W' m' /\
+          wfW W' m' /\
+          grel W' m' v vres.
 
   Hypothesis funs_small:
     forall f xs body tlab,
@@ -1657,27 +1771,30 @@ Section ArrayBackend.
     forall f exs g s te g',
       mon_ok (uti f exs g) (s, te) g' ->
       (Z.of_nat (Datatypes.length exs) + 1 <= Int.max_signed)%Z ->
-      forall le m vs xs,
+      forall le (W: world) m vs xs,
+        wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
                    forall le2 m2, le_incr (gen_next g) le le2 ->
                                   mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
-        Forall2 (grel m) vs xs ->
+        Forall2 (grel W m) vs xs ->
         forall params body tlab,
           S.lookup_fun Phi f = Some (params, body, tlab) ->
           (Datatypes.length vs <= Datatypes.length params)%nat ->
           Forall (S.wf_value reg) vs ->
           alloc_ok_thunk f vs ->
-          exists le' m' x,
+          exists le' (W': world) m' x,
             Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
-            mem_incr m m' /\
+            wpresW W m W' m' /\
+            wfW W' m' /\
             eval_expr ge empty_env le' m' te x /\
-            grel m' (S.VThunk f vs) x /\
+            grel W' m' (S.VThunk f vs) x /\
             Ple (gen_next g) (gen_next g') /\
             le_incr (gen_next g) le le' /\
             (exists ri, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
 
   Definition forward_sim_array :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk (ccuci reg inner_uci) uei_top uti uai inv_top
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk (ccuci reg inner_uci) uei_top uti uai
+      backend vbackend wf_extra inv_top
       custom_funs constrs_small uci_correct funs_small uti_correct cuei_res_shape uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
