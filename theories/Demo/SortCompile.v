@@ -127,9 +127,9 @@ Module Default.
   Definition backend := bk.
   Definition kdef: backend := KDef.
   Definition vbackend: S.value -> backend := fun _ => KDef.
-  Definition wf_extra: (block -> option backend) -> mem -> Prop := fun _ _ => True.
-  Lemma wf_extra_stable: forall W m W' m',
-      wf_extra W m -> LowerClightCorrect.wle backend W m W' m' -> wf_extra W' m'.
+  Definition world_inv: (block -> option backend) -> mem -> Prop := fun _ _ => True.
+  Lemma world_inv_stable: forall W m W' m',
+      world_inv W m -> LowerClightCorrect.wle backend W m W' m' -> world_inv W' m'.
   Proof. intros; exact I. Qed.
   Lemma vbackend_kdef: forall v, vbackend v = kdef.
   Proof. reflexivity. Qed.
@@ -246,12 +246,12 @@ Module Default.
       Forall (S.wf_value SP.reg) vs ->
       Forall2 (LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ)
                  backend vbackend inv_top W m) vs vals ->
-      LowerClightCorrect.wf_world backend wf_extra W m ->
+      LowerClightDefault.wfW backend world_inv W m ->
       exists (W': world) m' vres,
         has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
           LowerClightCorrect.wpres SP.reg fenv ge uei_top (LowerClightDefault.uai Φ)
             backend vbackend inv_top W m W' m' /\
-          LowerClightCorrect.wf_world backend wf_extra W' m' /\
+          LowerClightDefault.wfW backend world_inv W' m' /\
           LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ)
             backend vbackend inv_top W' m' v vres.
   Proof. intros. inv H0. Qed.
@@ -287,7 +287,7 @@ Module Default.
 
   Definition forward_sim_sort_default :=
     LowerClightDefault.forward_sim_default SP.reg fenv SP.program ge Hptr64
-      backend kdef vbackend wf_extra wf_extra_stable uei_top inv_top malloc_link tags_lt constrs_small funs_small
+      backend kdef vbackend world_inv world_inv_stable uei_top inv_top malloc_link tags_lt constrs_small funs_small
       custom_funs alloc_ok (fun _ _ => True) uei_top_boxed vbackend_kdef inv_top_boxed
       fenv_arity fenv_symbol fun_compiled forward_sim_funcall_custom Phi_wf.
 
@@ -310,7 +310,7 @@ Module Default.
   Proof.
     destruct init_mem_exists as [m0 Hm0].
     destruct (LowerClightDefault.forward_sim_call_default SP.reg fenv SP.program ge Hptr64
-                backend kdef vbackend wf_extra wf_extra_stable uei_top inv_top malloc_link tags_lt constrs_small funs_small
+                backend kdef vbackend world_inv world_inv_stable uei_top inv_top malloc_link tags_lt constrs_small funs_small
                 custom_funs alloc_ok (fun _ _ => True) uei_top_boxed vbackend_kdef inv_top_boxed
                 fenv_arity fenv_symbol fun_compiled forward_sim_funcall_custom Phi_wf
                 "main"%string [] _ None [] _ (fun _ => None) m0 []
@@ -339,9 +339,9 @@ Module Char.
   Definition backend := bk.
   Definition kdef: backend := KDef.
   Definition vbackend: S.value -> backend := fun _ => KDef.
-  Definition wf_extra: (block -> option backend) -> mem -> Prop := fun _ _ => True.
-  Lemma wf_extra_stable: forall W m W' m',
-      wf_extra W m -> LowerClightCorrect.wle backend W m W' m' -> wf_extra W' m'.
+  Definition world_inv: (block -> option backend) -> mem -> Prop := fun _ _ => True.
+  Lemma world_inv_stable: forall W m W' m',
+      world_inv W m -> LowerClightCorrect.wle backend W m W' m' -> world_inv W' m'.
   Proof. intros; exact I. Qed.
   Lemma vbackend_kdef: forall v, vbackend v = kdef.
   Proof. reflexivity. Qed.
@@ -541,10 +541,10 @@ Module Char.
       mon_ok (inner_uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
       forall le (W: world) m vs xs,
-        LowerClightCorrect.wf_world backend wf_extra W m ->
+        LowerClightChar.wfW backend world_inv W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ)
                    backend vbackend inv_top W m) vs xs ->
         forall argtypes,
@@ -556,7 +556,7 @@ Module Char.
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           LowerClightCorrect.wpres SP.reg fenv ge uei_top (LowerClightDefault.uai Φ)
             backend vbackend inv_top W m W' m' /\
-          LowerClightCorrect.wf_world backend wf_extra W' m' /\
+          LowerClightChar.wfW backend world_inv W' m' /\
           eval_expr ge empty_env le' m' re x /\
           LowerClightCorrect.val_rel SP.reg fenv ge uei_top (LowerClightDefault.uai Φ)
             backend vbackend inv_top W' m' (S.VConstr t c vs) x /\
@@ -605,17 +605,18 @@ Module Char.
       Bool_reg Char_reg
       inner_uci inner_uei
       uei_top uei_top_bool uei_top_char
-      backend vbackend wf_extra inv_top inv_top_bool inv_top_char
+      backend vbackend world_inv inv_top inv_top_bool inv_top_char
       (LowerClightDefault.uti fenv) (LowerClightDefault.uai Φ)
       uei_top_default inner_res_shape alloc_ok (fun _ _ => True) inner_uci_correct constrs_small
       custom_funs fenv_arity fun_compiled
       (Char_Le.forward_sim_funcall_custom_char_le ge fenv char_le_gen Hptr64
          Bool_reg Char_reg inner_uei uei_top uei_top_bool
-         backend vbackend wf_extra inv_top inv_top_bool inv_top_char
+         backend vbackend (LowerClightChar.wfW backend world_inv)
+         inv_top inv_top_bool inv_top_char
          (LowerClightDefault.uai Φ)
          cl_a cl_b cl_ne char_le_install)
       Phi_wf Default.funs_small (LowerClightDefault.uai_res_shape Φ)
-      (LowerClightDefault.uti_correct' SP.reg fenv Φ ge Hptr64 backend kdef vbackend wf_extra wf_extra_stable uei_top inv_top
+      (LowerClightDefault.uti_correct' SP.reg fenv Φ ge Hptr64 backend kdef vbackend world_inv world_inv_stable uei_top inv_top
          malloc_link Default.funs_small (fun _ _ => True) vbackend_kdef fenv_arity fenv_symbol).
 
   Definition forward_sim_call_sort_char :=
@@ -623,17 +624,18 @@ Module Char.
       Bool_reg Char_reg
       inner_uci inner_uei
       uei_top uei_top_bool uei_top_char
-      backend vbackend wf_extra inv_top inv_top_bool inv_top_char
+      backend vbackend world_inv inv_top inv_top_bool inv_top_char
       (LowerClightDefault.uti fenv) (LowerClightDefault.uai Φ)
       uei_top_default inner_res_shape alloc_ok (fun _ _ => True) inner_uci_correct constrs_small
       custom_funs fenv_arity fun_compiled
       (Char_Le.forward_sim_funcall_custom_char_le ge fenv char_le_gen Hptr64
          Bool_reg Char_reg inner_uei uei_top uei_top_bool
-         backend vbackend wf_extra inv_top inv_top_bool inv_top_char
+         backend vbackend (LowerClightChar.wfW backend world_inv)
+         inv_top inv_top_bool inv_top_char
          (LowerClightDefault.uai Φ)
          cl_a cl_b cl_ne char_le_install)
       Phi_wf Default.funs_small (LowerClightDefault.uai_res_shape Φ)
-      (LowerClightDefault.uti_correct' SP.reg fenv Φ ge Hptr64 backend kdef vbackend wf_extra wf_extra_stable uei_top inv_top
+      (LowerClightDefault.uti_correct' SP.reg fenv Φ ge Hptr64 backend kdef vbackend world_inv world_inv_stable uei_top inv_top
          malloc_link Default.funs_small (fun _ _ => True) vbackend_kdef fenv_arity fenv_symbol).
 
   Lemma init_mem_exists: exists m0, Genv.init_mem cprog = Some m0.

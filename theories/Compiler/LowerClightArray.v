@@ -183,7 +183,7 @@ Section ArrayBackend.
   Variable backend: Type.
   Variable karr: backend.
   Variable vbackend: S.value -> backend.
-  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable world_inv: (block -> option backend) -> mem -> Prop.
   Hypothesis vbackend_karr: forall c vs, vbackend (S.VConstr "List" c vs) = karr.
   Notation world := (block -> option backend).
   Notation wlekA := (LowerClightCorrect.wlek backend karr).
@@ -251,18 +251,22 @@ Section ArrayBackend.
 
   Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai backend vbackend inv_top).
   Notation wleW := (LowerClightCorrect.wle backend).
-  Notation wfW := (LowerClightCorrect.wf_world backend wf_extra).
+  Definition wfW (W: block -> option backend) (m: mem): Prop :=
+    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ world_inv W m.
 
-  Hypothesis wf_extra_stable: forall W m W' m',
-      wf_extra W m -> wleW W m W' m' -> wf_extra W' m'.
+  Hypothesis world_inv_stable: forall W m W' m',
+      world_inv W m -> wleW W m W' m' -> world_inv W' m'.
 
   Lemma wfW_step: forall W m W' m',
       (forall b, W' b <> None -> Plt b (Mem.nextblock m')) ->
       wfW W m -> wleW W m W' m' -> wfW W' m'.
-  Proof. intros. eapply LowerClightCorrect.wf_world_step; eassumption. Qed.
+  Proof.
+    intros W m W' m' Hnb [_ Hx] Hw.
+    split; [exact Hnb | eapply world_inv_stable; eassumption].
+  Qed.
 
   Lemma wfW_blocks: forall W m, wfW W m -> forall b, W b <> None -> Plt b (Mem.nextblock m).
-  Proof. intros W m H. eapply LowerClightCorrect.wf_world_blocks; exact H. Qed.
+  Proof. intros W m [H _]; exact H. Qed.
   Notation wpresW := (LowerClightCorrect.wpres reg fenv ge uei_top uai backend vbackend inv_top).
 
   Inductive caelems (W: world) (m: mem) (b: block): Z -> list S.value -> list val -> Prop :=
@@ -278,20 +282,6 @@ Section ArrayBackend.
       caelems W m b (q + 16) es xs ->
       caelems W m b q (e :: es) (x :: xs).
 
-  Lemma caelems_incr: forall (W: world) m b q es xs,
-      caelems W m b q es xs -> W b = Some karr ->
-      forall W' m', LowerClightCorrect.wle backend W m W' m' -> caelems W' m' b q es xs.
-  Proof.
-    induction 1; intros Hbn W' m' Hw;
-      pose proof (LowerClightCorrect.wle_wlek backend karr _ _ _ _ Hw) as Hwk.
-    - apply cae_nil; eapply awle_load; eassumption.
-    - eapply cae_cons.
-      + eapply awle_load; eassumption.
-      + eapply awle_load; eassumption.
-      + eapply LowerClightCorrect.val_rel_incr; eassumption.
-      + auto.
-  Qed.
-
   Definition list_at (W: world) (m: mem) (v: S.value) (x: val): Prop :=
     exists b q es xs,
       W b = Some karr /\
@@ -300,17 +290,6 @@ Section ArrayBackend.
       (0 <= q)%Z /\
       (q + 16 * (Z.of_nat (Datatypes.length es) + 1) <= Ptrofs.max_unsigned)%Z /\
       caelems W m b q es xs.
-
-  Lemma list_at_incr: forall (W: world) m v x,
-      list_at W m v x ->
-      forall W' m', LowerClightCorrect.wle backend W m W' m' -> list_at W' m' v x.
-  Proof.
-    intros W m v x (b & q & es & xs & Hown & Hle & -> & Hq0 & Hfit & Hae) W' m' Hw.
-    exists b, q, es, xs.
-    split; [destruct Hw as [Hx _]; apply Hx; exact Hown|].
-    split; [exact Hle|]. split; [reflexivity|]. split; [exact Hq0|]. split; [exact Hfit|].
-    eapply caelems_incr; [exact Hae | exact Hown | exact Hw].
-  Qed.
 
   Lemma exec_malloc_n: forall le m r se nbytes,
       eval_expr ge empty_env le m se (Vlong (Int64.repr nbytes)) ->
@@ -722,11 +701,11 @@ Section ArrayBackend.
     forall (W: world) he te hv tv hx tx g s re g' le m,
       mon_ok (ccuci reg inner_uci "List" "Cons" [he; te] g) (s, re) g' ->
       typeof he = tvalp ->
-      (forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) -> mem_incr m m2 ->
-          eval_expr ge empty_env le2 m2 he hx) ->
+      (forall le2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) ->
+          eval_expr ge empty_env le2 m he hx) ->
       typeof te = tvalp ->
-      (forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) -> mem_incr m m2 ->
-          eval_expr ge empty_env le2 m2 te tx) ->
+      (forall le2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) ->
+          eval_expr ge empty_env le2 m te tx) ->
       grel W m hv hx ->
       list_at W m tv tx ->
       S.value_has_type hv elt ->
@@ -951,11 +930,10 @@ Section ArrayBackend.
     { replace (Z.of_nat (S Lt)) with (L + 1)%Z by (rewrite Nat2Z.inj_succ; fold L; lia).
       rewrite <- HMint. erewrite Hpresd; [exact Hld1 | left; rewrite Hszc; simpl; lia]. }
     split.
-    { eapply aexec_seq; [apply exec_Sset; apply (Hte le m (fun j _ => eq_refl) (mem_incr_refl m))|].
+    { eapply aexec_seq; [apply exec_Sset; apply (Hte le (fun j _ => eq_refl))|].
       eapply aexec_seq.
       { apply exec_Sset. apply Hhe.
-        - intros j Hj. unfold le1. rewrite PTree.gso by (unfold Plt, Ple in *; lia). reflexivity.
-        - apply mem_incr_refl. }
+        intros j Hj. unfold le1. rewrite PTree.gso by (unfold Plt, Ple in *; lia). reflexivity. }
       eapply aexec_seq.
       { apply exec_Sset.
         apply (aload_slot le2 m tp tb (Ptrofs.repr tq) 1 (Vlong (Int64.repr L))).
@@ -1593,8 +1571,8 @@ Section ArrayBackend.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
@@ -1618,8 +1596,8 @@ Section ArrayBackend.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
@@ -1774,8 +1752,8 @@ Section ArrayBackend.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, le_incr (gen_next g) le le2 ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall params body tlab,
           S.lookup_fun Phi f = Some (params, body, tlab) ->
@@ -1794,7 +1772,7 @@ Section ArrayBackend.
 
   Definition forward_sim_array :=
     LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk (ccuci reg inner_uci) uei_top uti uai
-      backend vbackend wf_extra inv_top
+      backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct funs_small uti_correct cuei_res_shape uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 

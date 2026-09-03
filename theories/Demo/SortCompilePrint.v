@@ -61,7 +61,7 @@ Section PrintRel.
 
   Variable backend: Type.
   Variable vbackend: S.value -> backend.
-  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable wf_world: (block -> option backend) -> mem -> Prop.
   Variable kdef: backend.
   Notation world := (block -> option backend).
 
@@ -591,12 +591,12 @@ Qed.
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value SP.reg) vs ->
       Forall2 (cval_rel W m) vs vals ->
-      LowerClightCorrect.wf_world backend wf_extra W m ->
+      wf_world W m ->
       exists (W': world) m' vres,
         LowerClightCorrect.has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
           LowerClightCorrect.wpres SP.reg fenv ge uei_top (LowerClightDefault.uai Phi')
             backend vbackend inv_top W m W' m' /\
-          LowerClightCorrect.wf_world backend wf_extra W' m' /\
+          wf_world W' m' /\
           cval_rel W' m' v vres.
   Proof.
     intros f fid n fd xs body tlab vs v W m vals Hlk Hfind Hfenv Hlen Heval Hwfvs Hrel Hwfw.
@@ -749,10 +749,10 @@ Module CharPrint.
       mon_ok (SortCompile.Char.inner_uci t c exs g) (s, re) g' ->
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
       forall le (W: block -> option SortCompile.Char.backend) m vs xs,
-        LowerClightCorrect.wf_world SortCompile.Char.backend SortCompile.Char.wf_extra W m ->
+        LowerClightChar.wfW SortCompile.Char.backend SortCompile.Char.world_inv W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                                  eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (LowerClightCorrect.val_rel SP.reg fenv ge SortCompile.Char.uei_top (LowerClightDefault.uai Phi') SortCompile.Char.backend SortCompile.Char.vbackend SortCompile.Char.inv_top W m) vs xs ->
         forall argtypes,
           S.has_constructor SP.reg t c argtypes ->
@@ -762,7 +762,7 @@ Module CharPrint.
         exists le' (W': block -> option SortCompile.Char.backend) m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
           LowerClightCorrect.wpres SP.reg fenv ge SortCompile.Char.uei_top (LowerClightDefault.uai Phi') SortCompile.Char.backend SortCompile.Char.vbackend SortCompile.Char.inv_top W m W' m' /\
-          LowerClightCorrect.wf_world SortCompile.Char.backend SortCompile.Char.wf_extra W' m' /\
+          LowerClightChar.wfW SortCompile.Char.backend SortCompile.Char.world_inv W' m' /\
           eval_expr ge empty_env le' m' re x /\
           LowerClightCorrect.val_rel SP.reg fenv ge SortCompile.Char.uei_top (LowerClightDefault.uai Phi') SortCompile.Char.backend SortCompile.Char.vbackend SortCompile.Char.inv_top W' m' (S.VConstr t c vs) x /\
           Ple (gen_next g) (gen_next g') /\
@@ -922,7 +922,7 @@ Module CharPrint.
       SortCompile.Char.Bool_reg SortCompile.Char.Char_reg
       SortCompile.Char.inner_uci SortCompile.Char.inner_uei
       SortCompile.Char.uei_top SortCompile.Char.uei_top_bool SortCompile.Char.uei_top_char
-      SortCompile.Char.backend SortCompile.Char.vbackend SortCompile.Char.wf_extra
+      SortCompile.Char.backend SortCompile.Char.vbackend SortCompile.Char.world_inv
       SortCompile.Char.inv_top SortCompile.Char.inv_top_bool SortCompile.Char.inv_top_char
       (LowerClightDefault.uti fenv) (LowerClightDefault.uai Phi')
       SortCompile.Char.uei_top_default
@@ -931,13 +931,14 @@ Module CharPrint.
       custom_funs fenv_arity fun_compiled'
       (forward_sim_funcall_custom_all ge fenv Hptr64 SortCompile.Char.uei_top
          ltac:(reflexivity) SortCompile.Char.backend SortCompile.Char.vbackend
-         SortCompile.Char.wf_extra SortCompile.Char.kdef SortCompile.Char.inv_top
+         (LowerClightChar.wfW SortCompile.Char.backend SortCompile.Char.world_inv)
+         SortCompile.Char.kdef SortCompile.Char.inv_top
          SortCompile.Char.inv_top_list SortCompile.Char.inv_top_char pcp pp
          printf_link stringlit_link print_char_link print_char_install print_install)
       Phi_wf' funs_small (LowerClightDefault.uai_res_shape Phi')
       (LowerClightDefault.uti_correct' SP.reg fenv Phi' ge Hptr64
          SortCompile.Char.backend SortCompile.Char.kdef SortCompile.Char.vbackend
-         SortCompile.Char.wf_extra SortCompile.Char.wf_extra_stable
+         SortCompile.Char.world_inv SortCompile.Char.world_inv_stable
          SortCompile.Char.uei_top SortCompile.Char.inv_top
          malloc_link funs_small (fun _ _ => True) SortCompile.Char.vbackend_kdef
          fenv_arity fenv_symbol).

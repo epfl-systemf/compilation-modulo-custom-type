@@ -96,7 +96,8 @@ Section AllocBackend.
     exists cb, Mem.load Mptr m ag 0 = Some (Vptr cb Ptrofs.zero) /\
       cb <> ag /\ chunk_ok cb W m.
 
-  Notation wfW := (LowerClightCorrect.wf_world backend arena_state).
+  Definition wfW (W: block -> option backend) (m: mem): Prop :=
+    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ arena_state W m.
 
   Lemma alloc_load: forall W m W' m' cb ch ofs w,
       wlekW W m W' m' -> W cb = Some kalloc ->
@@ -786,10 +787,8 @@ Section AllocBackend.
     assert (Hlo1: le1 ! o = Some (Vlong (Int64.repr n))) by (unfold le1; apply PTree.gss).
     assert (Hlp2: le2 ! p = Some (Vptr cb (Ptrofs.repr (8 * n)))) by (unfold le2; apply PTree.gss).
     assert (Hz0: Ptrofs.unsigned Ptrofs.zero = 0%Z) by reflexivity.
-    (* read the bump *)
     assert (Hex1: Clight2.exec_stmt ge empty_env le m (Sset o (uslot a 0)) E0 le1 m Out_normal).
     { apply exec_Sset. eapply uslot_read; [exact Hla | rewrite Hz0; exact Hb]. }
-    (* write it back *)
     destruct (bump_write W cb m n (Z.of_nat (S k)) Hck Hb ltac:(lia) Hn1 Hfit)
       as (m1 & Hst1 & Hstep1 & Hck1).
     assert (Hex2: Clight2.exec_stmt ge empty_env le1 m
@@ -798,20 +797,17 @@ Section AllocBackend.
                     E0 le1 m1 Out_normal).
     { eapply uslot_write; [exact Hla1 | reflexivity | | rewrite Hz0; exact Hst1].
       apply add_long_eval; [exact Hlo1 | lia | lia]. }
-    (* compute the object pointer *)
     assert (Hex3: Clight2.exec_stmt ge empty_env le1 m1
                     (Sset p (Ebinop Oadd (Etempvar a (Tpointer tvalp noattr))
                                (Etempvar o tulong) (Tpointer tvalp noattr)))
                     E0 le2 m1 Out_normal).
     { apply exec_Sset. apply add_words_eval; [exact Hla1 | exact Hlo1 | lia]. }
-    (* the tag *)
     destruct Hck1 as (Hown1 & Hperm1 & _).
     destruct (store_tag_arena p cb n le2 m1 t c Hlp2 ltac:(lia) ltac:(lia)
                 ltac:(intros i Hi; apply Hperm1; lia))
       as (m2 & Hex4 & Htag2 & Hun4 & Hpp4).
     assert (Hperm2: Mem.range_perm m2 cb 0 (8 * arena_words) Cur Writable).
     { intros i Hi. apply Hpp4. apply Hperm1. exact Hi. }
-    (* the fields *)
     destruct (store_fields_arena exs xs p cb n le2 Hlp2 ltac:(lia) Hargs Hcast 0 m2
                 ltac:(simpl; lia)
                 ltac:(intros i Hi; apply Hperm2; unfold aoff in Hi; lia))
@@ -1286,12 +1282,10 @@ Section AllocBackend.
     apply ret_inv in Hmon as [Hres Hg']. injection Hres as Hs Hre.
     subst s re a o p gb gc gd g'.
     pose proof (mon_ok_incr _ _ _ Hargs) as Hpga. simpl in *.
-    (* pre-evaluate the arguments *)
     destruct (eval_args_correct exs xs g sargs qs ga le m Hargs Hflds)
       as (le1 & Hexargs & Hfr1 & Hq1).
     assert (Hlenq: Datatypes.length qs = Datatypes.length exs).
     { rewrite (Forall2_length Hq1), (Forall2_length Hflds). reflexivity. }
-    (* pick a chunk with room *)
     assert (Hlenx: Datatypes.length exs = Datatypes.length vs).
     { rewrite (Forall2_length Hflds), <- (Forall2_length Hvr). reflexivity. }
     destruct Hwf as [Hwfb Hstate].
@@ -1300,7 +1294,6 @@ Section AllocBackend.
                 ltac:(lia) ltac:(lia) ltac:(lia))
       as (cb & n & le2 & W2 & m2 & Hexsel & Hla2 & Hfr2 & Hwext & Hpres2 & Hstate2
           & Hwfb2 & Hck2 & Hne2 & Hagld2 & Hb2 & Hn1 & Hroom).
-    (* the arguments still evaluate, and are still related *)
     assert (Hvr2: Forall2 (grel W2 m2) vs xs).
     { eapply Forall2_impl; [|exact Hvr].
       intros v0 x0 Hr. eapply LowerClightCorrect.wpres_val_rel; [exact Hpres2 | exact Hr]. }
@@ -1318,7 +1311,6 @@ Section AllocBackend.
       intros jj Hjj. rewrite PTree.gso by (unfold Plt in Hjj; lia).
       rewrite PTree.gso by (unfold Plt in Hjj; lia).
       apply Hfr2; unfold Plt in Hjj; lia. }
-    (* allocate *)
     destruct (alloc_in_chunk W2 cb m2 n qs xs t c le2
                 (gen_next ga) (Pos.succ (gen_next ga)) (Pos.succ (Pos.succ (gen_next ga)))
                 Hck2 Hb2 Hn1 ltac:(rewrite Hlenq; lia) Hla2
@@ -1336,7 +1328,6 @@ Section AllocBackend.
       eapply LowerClightCorrect.exec_Sseq_E0; [exact Hexsel|].
       rewrite <- Hlenq. exact Hexalloc. }
     split; [eapply LowerClightCorrect.wpres_trans; [exact Hpres2 | exact Hpres3]|].
-    (* world well-formedness survives *)
     assert (Hnb3: Ple (Mem.nextblock m2) (Mem.nextblock m3))
       by (apply (Mem.unchanged_on_nextblock _ _ _ (proj2 (proj2 (proj2 (proj2 Hstep3)))))).
     pose proof Hstate2 as (Hagown2 & Hagperm2 & _).
@@ -1354,7 +1345,6 @@ Section AllocBackend.
       - split; [apply (proj1 Hstate2)|]. split; [exact Hagperm3|].
         exists cb. split; [exact Hagld|]. split; [exact Hne2 | exact Hck3]. }
     split; [apply eval_Etempvar; unfold le3; apply PTree.gss|].
-    (* the value is related *)
     assert (Hlenvq: Datatypes.length qs = Datatypes.length vs)
       by (rewrite Hlenq; exact Hlenx).
     assert (Hlenxv: Datatypes.length xs = Datatypes.length vs)

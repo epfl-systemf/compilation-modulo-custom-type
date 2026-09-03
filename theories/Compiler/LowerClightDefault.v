@@ -19,25 +19,27 @@ Section Default.
   Variable backend: Type.
   Variable kdef: backend.
   Variable vbackend: S.value -> backend.
-  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable world_inv: (block -> option backend) -> mem -> Prop.
   Notation world := (block -> option backend).
 
   Notation wleW := (LowerClightCorrect.wle backend).
   Notation wlekW := (LowerClightCorrect.wlek backend kdef).
-  Notation wfW := (LowerClightCorrect.wf_world backend wf_extra).
+  Definition wfW (W: block -> option backend) (m: mem): Prop :=
+    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ world_inv W m.
 
-  Hypothesis wf_extra_stable: forall W m W' m',
-      wf_extra W m -> wleW W m W' m' -> wf_extra W' m'.
+  Hypothesis world_inv_stable: forall W m W' m',
+      world_inv W m -> wleW W m W' m' -> world_inv W' m'.
 
   Lemma wfW_step: forall W m W' m',
       (forall b, W' b <> None -> Plt b (Mem.nextblock m')) ->
       wfW W m -> wleW W m W' m' -> wfW W' m'.
   Proof.
-    intros. eapply LowerClightCorrect.wf_world_step; eassumption.
+    intros W m W' m' Hnb [_ Hx] Hw.
+    split; [exact Hnb | eapply world_inv_stable; eassumption].
   Qed.
 
   Lemma wfW_blocks: forall W m, wfW W m -> forall b, W b <> None -> Plt b (Mem.nextblock m).
-  Proof. intros W m H. eapply LowerClightCorrect.wf_world_blocks; exact H. Qed.
+  Proof. intros W m [H _]; exact H. Qed.
 
   Lemma wlekW_trans: forall W1 m1 W2 m2 W3 m3,
       wlekW W1 m1 W2 m2 -> wlekW W2 m2 W3 m3 -> wlekW W1 m1 W3 m3.
@@ -112,10 +114,10 @@ Section Default.
       le1 ! p0 = Some (Vptr b Ptrofs.zero) ->
       Ple (Mem.nextblock m) b ->
       Forall2 (fun e x => typeof e = tvalp /\
-                 forall m2, mem_incr m m2 -> eval_expr ge empty_env le1 m2 e x) exs xs ->
+                 eval_expr ge empty_env le1 m e x) exs xs ->
       Forall (fun x => val_casted x tvalp) xs ->
       forall i m1,
-        mem_incr m m1 ->
+        Mem.unchanged_on (fun b0 _ => Mem.valid_block m b0) m m1 ->
         (Z.of_nat (i + length exs) <= Int.max_signed)%Z ->
         Mem.range_perm m1 b (foff i) (foff (i + length exs)) Cur Writable ->
         exists m',
@@ -132,9 +134,10 @@ Section Default.
     assert (Hsz: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hal: align_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     induction HS as [| e x exs' xs' [Htye Hstab] HS' IH];
-      intros HV i m1 Hincr1 Hbnd Hperm.
+      intros HV i m1 Hun1 Hbnd Hperm.
     - simpl.
-      exists m1. split; [apply exec_Sskip|]. split; [exact Hincr1|].
+      exists m1. split; [apply exec_Sskip|].
+      split; [exact (LowerClightCorrect.mem_incr_of_unchanged m m1 Hun1)|].
       split; [apply mf_nil|].
       split; [intros; assumption | apply Mem.unchanged_on_refl].
     - inversion HV as [| x0 xs0 Hcast0 HV0]; subst.
@@ -156,17 +159,21 @@ Section Default.
                          (Sassign (slot p0 (S i)) e) E0 le1 m2 Out_normal).
       { eapply exec_Sassign.
         - exact Hlv.
-        - exact (Hstab m1 Hincr1).
+        - destruct (proj1 (LowerClightCorrect.eval_unchanged ge m m1 Hun1 le1) e x Hstab)
+            as (v' & Hev' & Hldv).
+          inv Hldv; [exact Hev' | inv Hcast0].
         - rewrite Htye. apply cast_val_casted. exact Hcast0.
         - eapply assign_loc_value; [reflexivity|].
           unfold Mem.storev. rewrite (Ptrofs.unsigned_repr (foff i)) by lia. exact Hst. }
-      assert (Hincr2: mem_incr m m2)
-        by (eapply mem_incr_store_fresh; [exact Hincr1 | exact Hbfresh | exact Hst]).
+      assert (Hun2: Mem.unchanged_on (fun b0 _ => Mem.valid_block m b0) m m2).
+      { eapply Mem.unchanged_on_trans; [exact Hun1|].
+        eapply Mem.store_unchanged_on; [exact Hst|].
+        intros j _ Hvb. red in Hvb. unfold Plt, Ple in *. lia. }
       assert (Hperm2: Mem.range_perm m2 b (foff (S i)) (foff (S i + length exs')) Cur Writable).
       { intros ofs Hofs. eapply Mem.perm_store_1; [exact Hst|].
         apply Hperm. unfold foff in *. lia. }
       assert (Hbnd2: (Z.of_nat (S i + length exs') <= Int.max_signed)%Z) by lia.
-      destruct (IH HV0 (S i) m2 Hincr2 Hbnd2 Hperm2)
+      destruct (IH HV0 (S i) m2 Hun2 Hbnd2 Hperm2)
         as (m' & Hexec' & Hincr' & Hvf' & Hpres' & Hun').
       exists m'. split.
       { simpl. eapply exec_Sseq_E0; [exact Hexec1 | exact Hexec']. }
@@ -555,25 +562,6 @@ Section Default.
       mfields m b Ptrofs.zero 0 xs /\
       Forall2 (grel W m) vs xs.
 
-  Lemma concrete_rel_incr: forall W m t c vs x,
-      concrete_rel W m t c vs x ->
-      forall W' m', wleW W m W' m' -> concrete_rel W' m' t c vs x.
-  Proof.
-    intros W m t c vs x (b & xs & -> & Hown & Htag & Hmf & Hvs) W' m' Hw.
-    destruct Hw as [Hx Hu] eqn:Ew.
-    assert (Hld: forall ch ofs w,
-               Mem.load ch m b ofs = Some w -> Mem.load ch m' b ofs = Some w).
-    { intros ch ofs w Hl. eapply Mem.load_unchanged_on; [exact Hu | | exact Hl].
-      intros i _. simpl. congruence. }
-    exists b, xs. split; [reflexivity|].
-    split; [apply Hx; exact Hown|].
-    split; [apply Hld; exact Htag|].
-    split; [clear -Hmf Hld; induction Hmf; [apply mf_nil|];
-            eapply mf_cons; [apply Hld; eassumption | assumption]|].
-    eapply Forall2_impl; [|exact Hvs].
-    intros ?? Hr. eapply LowerClightCorrect.val_rel_incr; eassumption.
-  Qed.
-
   Hypothesis malloc_link:
     exists b, Genv.find_symbol ge _malloc = Some b /\
       Genv.find_funct ge (Vptr b Ptrofs.zero)
@@ -649,8 +637,8 @@ Section Default.
       forall le (W: world) m vs xs,
         (forall b0, W b0 <> None -> Plt b0 (Mem.nextblock m)) ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, (forall j, Plt j (gen_next g) -> le2 ! j = le ! j) ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         exists le' W' m' x,
           Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
@@ -702,17 +690,25 @@ Section Default.
       - eapply assign_loc_value; [reflexivity|].
         unfold Mem.storev. rewrite (Ptrofs.unsigned_repr 0) by lia. exact Hsttag. }
     assert (Hflds1: Forall2 (fun e x => typeof e = tvalp /\
-                       forall m2', mem_incr m m2' -> eval_expr ge empty_env le1 m2' e x) exs xs).
-    { eapply Forall2_impl; [|exact Hflds].
-      intros e0 x0 [Hty Hev]. split; [exact Hty|]. intros m2' Hi.
-      apply Hev; [|exact Hi]. intros j Hj. unfold le1.
-      rewrite PTree.gso; [reflexivity|].
-      intro Hc. subst j. rewrite Hp0eq in Hj. unfold Plt in Hj. lia. }
+                       eval_expr ge empty_env le1 m e x) exs xs).
+    { assert (Hle1: LowerClightCorrect.le_incr (gen_next g) le le1).
+      { intros j Hj. unfold le1. rewrite PTree.gso.
+        - reflexivity.
+        - intro Hc. subst j. rewrite Hp0eq in Hj. unfold Plt in Hj. lia. }
+      eapply Forall2_impl; [|exact Hflds].
+      intros e0 x0 [Hty Hev]. split; [exact Hty | exact (Hev le1 Hle1)]. }
     assert (Hpermsf: Mem.range_perm m2 b (foff 0) (foff (0 + length exs)) Cur Writable).
     { intros ofs Hofs. eapply Mem.perm_store_1; [exact Hsttag|].
       eapply Mem.perm_implies; [apply Hperm0|constructor].
       unfold foff in Hofs. lia. }
-    destruct (store_fields_correct exs xs p0 b le1 m Hp0le1 Hbfresh Hflds1 Hcast 0 m2 Hincr2
+    assert (Hun2: Mem.unchanged_on (fun b0 _ => Mem.valid_block m b0) m m2).
+    { eapply Mem.unchanged_on_trans.
+      - eapply Mem.unchanged_on_implies; [exact Hunmal|].
+        intros b0 ofs Hvb _. intro Hc. subst b0.
+        red in Hvb. unfold Plt, Ple in *. lia.
+      - eapply Mem.store_unchanged_on; [exact Hsttag|].
+        intros j _ Hvb. red in Hvb. unfold Plt, Ple in *. lia. }
+    destruct (store_fields_correct exs xs p0 b le1 m Hp0le1 Hbfresh Hflds1 Hcast 0 m2 Hun2
                 ltac:(simpl; lia) Hpermsf)
       as (m' & Hexecsf & Hincr' & Hvf & Hpres & Hunsf).
     assert (Hldtag: Mem.load Mptr m' b 0 = Some (tagval t c)).
@@ -1561,8 +1557,8 @@ Section Default.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, le_incr (gen_next g) le le2 ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall argtypes, S.has_constructor reg t c argtypes ->
         Forall2 S.value_has_type vs argtypes ->
@@ -1658,8 +1654,8 @@ Section Default.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, le_incr (gen_next g) le le2 ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall params body tlab,
           S.lookup_fun Phi f = Some (params, body, tlab) ->
@@ -1758,18 +1754,29 @@ Section Default.
       - eapply assign_loc_value; [reflexivity|].
         unfold Mem.storev. rewrite (Ptrofs.unsigned_repr 8) by lia. exact Hstcnt. }
     assert (Hflds1: Forall2 (fun e x => typeof e = tvalp /\
-                       forall m2', mem_incr m m2' -> eval_expr ge empty_env le1 m2' e x) exs xs).
-    { eapply Forall2_impl; [|exact Hflds].
-      intros e0 x0 [Hty Hev]. split; [exact Hty|]. intros m2' Hi.
-      apply Hev; [|exact Hi]. intros j Hj. unfold le1.
-      rewrite PTree.gso; [reflexivity|].
-      intro Hc. subst j. rewrite Hp0eq in Hj. unfold Plt in Hj. lia. }
+                       eval_expr ge empty_env le1 m e x) exs xs).
+    { assert (Hle1: LowerClightCorrect.le_incr (gen_next g) le le1).
+      { intros j Hj. unfold le1. rewrite PTree.gso.
+        - reflexivity.
+        - intro Hc. subst j. rewrite Hp0eq in Hj. unfold Plt in Hj. lia. }
+      eapply Forall2_impl; [|exact Hflds].
+      intros e0 x0 [Hty Hev]. split; [exact Hty | exact (Hev le1 Hle1)]. }
     assert (Hpermsf: Mem.range_perm m3 b (foff 1) (foff (1 + Datatypes.length exs)) Cur Writable).
     { intros ofs Hofs. eapply Mem.perm_store_1; [exact Hstcnt|].
       eapply Mem.perm_store_1; [exact Hstfp|].
       eapply Mem.perm_implies; [apply Hperm0|constructor].
       unfold foff in Hofs. lia. }
-    destruct (store_fields_correct exs xs p0 b le1 m Hp0le1 Hbfresh Hflds1 Hcast 1 m3 Hincr3
+    assert (Hun3: Mem.unchanged_on (fun b0 _ => Mem.valid_block m b0) m m3).
+    { eapply Mem.unchanged_on_trans.
+      - eapply Mem.unchanged_on_implies; [exact Hunmal|].
+        intros b0 ofs Hvb _. intro Hc. subst b0.
+        red in Hvb. unfold Plt, Ple in *. lia.
+      - eapply Mem.unchanged_on_trans.
+        + eapply Mem.store_unchanged_on; [exact Hstfp|].
+          intros j _ Hvb. red in Hvb. unfold Plt, Ple in *. lia.
+        + eapply Mem.store_unchanged_on; [exact Hstcnt|].
+          intros j _ Hvb. red in Hvb. unfold Plt, Ple in *. lia. }
+    destruct (store_fields_correct exs xs p0 b le1 m Hp0le1 Hbfresh Hflds1 Hcast 1 m3 Hun3
                 ltac:(simpl; lia) Hpermsf)
       as (m' & Hexecsf & Hincr' & Hvf & Hpres & Hunsf).
     assert (Hldfp: Mem.load Mptr m' b 0 = Some (Vptr bf Ptrofs.zero)).
@@ -1851,13 +1858,13 @@ Section Default.
 
   Definition forward_sim_default :=
     LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk uci uei_top uti uai
-      backend vbackend wf_extra inv_top
+      backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct' funs_small uti_correct' uei_res_shape' uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
   Definition forward_sim_call_default :=
     LowerClightCorrect.forward_sim_call reg fenv Phi ge alloc_ok alloc_ok_thunk uci uei_top uti uai
-      backend vbackend wf_extra inv_top
+      backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct' funs_small uti_correct' uei_res_shape' uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 

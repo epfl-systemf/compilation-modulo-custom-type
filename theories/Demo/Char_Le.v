@@ -371,7 +371,7 @@ Section Discharge.
 
   Variable backend: Type.
   Variable vbackend: S.value -> backend.
-  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable wf_world: (block -> option backend) -> mem -> Prop.
   Notation world := (block -> option backend).
 
   Variable inv_top: world -> mem -> S.value -> val -> Prop.
@@ -436,11 +436,11 @@ Section Discharge.
         (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value SP.reg) vs ->
       Forall2 (cval_rel W m) vs vals ->
-      LowerClightCorrect.wf_world backend wf_extra W m ->
+      wf_world W m ->
       exists (W': world) m' vres,
         LowerClightCorrect.has_call ge fid (ty_fn_n (Datatypes.length xs)) vals m m' vres /\
           LowerClightCorrect.wpres SP.reg fenv ge uei_top uai backend vbackend inv_top W m W' m' /\
-          LowerClightCorrect.wf_world backend wf_extra W' m' /\
+          wf_world W' m' /\
           cval_rel W' m' v vres.
   Proof.
     intros f fid n fd xs body tlab vs v W m vals Hlookup Hfind Hfenv Hlen Hsrc Hwfvs Hrel Hwfw.

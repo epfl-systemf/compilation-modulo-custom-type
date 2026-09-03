@@ -228,7 +228,7 @@ Section CharCorrect.
 
   Variable backend: Type.
   Variable vbackend: S.value -> backend.
-  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable world_inv: (block -> option backend) -> mem -> Prop.
   Notation world := (block -> option backend).
 
   Variable inv_top: world -> mem -> S.value -> val -> Prop.
@@ -244,7 +244,8 @@ Section CharCorrect.
 
   Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai backend vbackend inv_top).
   Notation wleW := (LowerClightCorrect.wle backend).
-  Notation wfW := (LowerClightCorrect.wf_world backend wf_extra).
+  Definition wfW (W: block -> option backend) (m: mem): Prop :=
+    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ world_inv W m.
   Notation wpresW := (LowerClightCorrect.wpres reg fenv ge uei_top uai backend vbackend inv_top).
 
   Lemma casted_long: forall n, val_casted (Vlong n) tvalp.
@@ -769,10 +770,9 @@ Section CharCorrect.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                           forall le2 m2,
+                           forall le2,
                              le_incr (gen_next g) le le2 ->
-                             mem_incr m m2 ->
-                             eval_expr ge empty_env le2 m2 e x) exs xs ->
+                             eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg "Bool" c argtypes ->
@@ -811,8 +811,8 @@ Section CharCorrect.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                           forall le2 m2, le_incr (gen_next g) le le2 ->
-                                     mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                           forall le2, le_incr (gen_next g) le le2 ->
+                                     eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg "Char" c argtypes ->
@@ -842,7 +842,7 @@ Section CharCorrect.
     assert (Hflds': Forall2 (fun e x => typeof e = tvalp /\
                                        eval_expr ge empty_env le m e x) exs xs).
     { eapply Forall2_impl; [|exact Hflds]. intros e0 x0 [Hty Hstab]. split; [exact Hty|].
-      apply Hstab; [apply LowerClightCorrect.le_incr_refl | red; auto]. }
+      apply Hstab; apply LowerClightCorrect.le_incr_refl. }
     assert (Hpack: Forall2 (fun e v => typeof e = tvalp /\
                                       eval_expr ge empty_env le m e (Vlong (Int64.repr (boolval v)))) exs vs).
     { eapply forall2_zip; [exact Hflds' | exact Hbr |].
@@ -878,8 +878,8 @@ Section CharCorrect.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                           forall le2 m2, le_incr (gen_next g) le le2 ->
-                                     mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                           forall le2, le_incr (gen_next g) le le2 ->
+                                     eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
@@ -927,8 +927,8 @@ Section CharCorrect.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                           forall le2 m2, le_incr (gen_next g) le le2 ->
-                                     mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                           forall le2, le_incr (gen_next g) le le2 ->
+                                     eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
@@ -1025,8 +1025,8 @@ Section CharCorrect.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 -> eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, le_incr (gen_next g) le le2 ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         forall params body tlab,
           S.lookup_fun Phi f = Some (params, body, tlab) ->
@@ -1045,13 +1045,13 @@ Section CharCorrect.
 
   Definition forward_sim_char :=
     LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk (cuci reg inner_uci) uei_top uti uai
-      backend vbackend wf_extra inv_top
+      backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct funs_small uti_correct cuei_res_shape uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
   Definition forward_sim_call_char :=
     LowerClightCorrect.forward_sim_call reg fenv Phi ge alloc_ok alloc_ok_thunk (cuci reg inner_uci) uei_top uti uai
-      backend vbackend wf_extra inv_top
+      backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct funs_small uti_correct cuei_res_shape uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 

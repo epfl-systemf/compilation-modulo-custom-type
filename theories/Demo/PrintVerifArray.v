@@ -22,7 +22,7 @@ Section ArrRel.
 
   Variable backend: Type.
   Variable vbackend: S.value -> backend.
-  Variable wf_extra: (block -> option backend) -> mem -> Prop.
+  Variable wf_world: (block -> option backend) -> mem -> Prop.
   Variable karr: backend.
   Notation world := (block -> option backend).
 

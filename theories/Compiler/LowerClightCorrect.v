@@ -165,47 +165,8 @@ Section Correctness.
   Variable vbackend: S.value -> backend.
   Hypothesis backend_dec: forall k1 k2: backend, {k1 = k2} + {k1 <> k2}.
   Notation world := (block -> option backend).
-  (* Definition world (b: backend) := mem -> Prop. *)
 
-  Variable wf_extra: world -> mem -> Prop.
-
-  Definition wf_world (W: world) (m: mem): Prop :=
-    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ wf_extra W m.
-
-  Definition wle (W: world) (m: mem) (W': world) (m': mem): Prop :=
-    wext W W' /\ Mem.unchanged_on (fun b _ => W b <> None) m m'.
-
-  Lemma wle_nil: forall W m, wle W m W m.
-  Proof.
-    intros W m. split; [intros b k H; exact H | apply Mem.unchanged_on_refl].
-  Qed.
-  Hint Resolve wle_nil: lower_clight.
-
-  Lemma wle_trans: forall W1 m1 W2 m2 W3 m3,
-      wle W1 m1 W2 m2 -> wle W2 m2 W3 m3 -> wle W1 m1 W3 m3.
-  Proof.
-    intros W1 m1 W2 m2 W3 m3 [Hx1 Hu1] [Hx2 Hu2].
-    split; [intros b k H; apply Hx2; apply Hx1; exact H|].
-    eapply Mem.unchanged_on_trans; [exact Hu1|].
-    eapply Mem.unchanged_on_implies; [exact Hu2|].
-    intros b ofs Hb _.
-    destruct (W1 b) eqn:E; [| congruence].
-    erewrite Hx1 by exact E. discriminate.
-  Qed.
-
-  Hypothesis wf_extra_stable: forall W m W' m',
-      wf_extra W m -> wle W m W' m' -> wf_extra W' m'.
-
-  Lemma wf_world_step: forall W m W' m',
-      (forall b, W' b <> None -> Plt b (Mem.nextblock m')) ->
-      wf_world W m -> wle W m W' m' -> wf_world W' m'.
-  Proof.
-    intros W m W' m' Hnb [_ Hx] Hw. split; [exact Hnb | eapply wf_extra_stable; eassumption].
-  Qed.
-
-  Lemma wf_world_blocks: forall W m,
-      wf_world W m -> forall b, W b <> None -> Plt b (Mem.nextblock m).
-  Proof. intros W m [H _]; exact H. Qed.
+  Variable wf_world: world -> mem -> Prop.
 
   Definition wlek (k: backend) (W: world) (m: mem) (W': world) (m': mem): Prop :=
     wext W W' /\ Mem.unchanged_on (fun b _ => W b = Some k) m m'.
@@ -225,14 +186,6 @@ Section Correctness.
     eapply Mem.unchanged_on_implies; [exact Hu2|].
     intros b ofs Hb _. exact (Hx1 b k Hb).
   Qed.
-
-  Lemma wle_wlek: forall k W m W' m', wle W m W' m' -> wlek k W m W' m'.
-  Proof.
-    intros k W m W' m' [Hx Hu]. split; [exact Hx|].
-    eapply Mem.unchanged_on_implies; [exact Hu|].
-    intros b ofs Hb _. congruence.
-  Qed.
-  Hint Resolve wle_wlek: lower_clight.
 
   Lemma clause_trans: forall (k: backend) (P: world -> mem -> Prop) W m W' m',
       (forall W2 m2, wlek k W m W2 m2 -> P W2 m2) ->
@@ -447,7 +400,6 @@ Section Correctness.
          specific instantiation. *)
       (forall W' m', wlek (vbackend (S.VConstr t c vs)) W m W' m' ->
           inv W' m' (S.VConstr t c vs) x) ->
-      (* The fields are related here and now: they travel on their own. *)
       Forall2 (val_rel W m) vs ws ->
       (* Behavioral description of the values *)
       (forall W' m',
@@ -475,23 +427,6 @@ Section Correctness.
     induction HP as [|a l Ha Hl IH]; intros l' H2 Himp; inv H2; constructor; eauto.
   Qed.
 
-  Lemma val_rel_incr: forall W m v x,
-      val_rel W m v x ->
-      forall W' m',
-        wle W m W' m' ->
-        val_rel W' m' v x.
-  Proof.
-    intros W m v; revert W m.
-    induction v as [t c args IH | f args IH] using S.value_ind_strong;
-      intros W m x H W' m' Hw; inv H;
-      [eapply vr_constr | eapply vr_thunk];
-      solve [ assumption
-            | eapply clause_trans; [eassumption | apply wle_wlek; exact Hw]
-            | eapply Forall2_mono_Forall;
-              [exact IH | eassumption | intros a b Ha Hb; eauto] ].
-  Qed.
-  Hint Resolve val_rel_incr: lower_clight.
-
   Definition wpres (W: world) (m: mem) (W': world) (m': mem): Prop :=
     wext W W' /\ forall v x, val_rel W m v x -> val_rel W' m' v x.
 
@@ -511,18 +446,11 @@ Section Correctness.
     - intros v x H. apply Hp2. apply Hp1. exact H.
   Qed.
 
-  Lemma wle_wpres: forall W m W' m', wle W m W' m' -> wpres W m W' m'.
-  Proof.
-    intros W m W' m' Hw. split.
-    - destruct Hw as [Hx _]. exact Hx.
-    - intros v x Hr. eapply val_rel_incr; [exact Hr | exact Hw].
-  Qed.
-
   Lemma wpres_val_rel: forall W m W' m' v x,
       wpres W m W' m' -> val_rel W m v x -> val_rel W' m' v x.
   Proof. intros W m W' m' v x [_ H] Hr. apply H; exact Hr. Qed.
 
-  Hint Resolve wle_wpres wpres_val_rel: lower_clight.
+  Hint Resolve wpres_val_rel: lower_clight.
 
   Lemma val_rel_casted: forall W m v x,
       val_rel W m v x -> val_casted x tvalp.
@@ -644,14 +572,11 @@ Section Correctness.
       (Z.of_nat (Datatypes.length exs) <= Int.max_signed)%Z ->
       forall le W m vs xs,
         wf_world W m ->
-        (* Evaluating all arguments [exs] results in [xs]. *)
-        Forall2 (fun e x =>
-                   typeof e = tvalp /\
-                     forall le2 m2, le_incr (gen_next g) le le2 ->
-                                    mem_incr m m2 ->
-                                    eval_expr ge empty_env le2 m2 e x) exs xs ->
-        (* And these [xs] are related to the source values [vs]. *)
-        Forall2 (val_rel W m) vs xs -> 
+        (* This needed only for the backend to be provable *)
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2, le_incr (gen_next g) le le2 ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
+        Forall2 (val_rel W m) vs xs ->
         forall argtypes,
           S.has_constructor reg t c argtypes ->
           Forall2 S.value_has_type vs argtypes ->
@@ -679,11 +604,9 @@ Section Correctness.
       (Z.of_nat (Datatypes.length exs) + 1 <= Int.max_signed)%Z ->
       forall le W m vs xs,
         wf_world W m ->
-        Forall2 (fun e x =>
-                   typeof e = tvalp /\
-                     forall le2 m2, le_incr (gen_next g) le le2 ->
-                                    mem_incr m m2 ->
-                                    eval_expr ge empty_env le2 m2 e x) exs xs ->
+        Forall2 (fun e x => typeof e = tvalp /\
+                   forall le2, le_incr (gen_next g) le le2 ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (val_rel W m) vs xs ->
         forall params body tlab,
           S.lookup_fun Phi f = Some (params, body, tlab) ->
@@ -1344,6 +1267,23 @@ Section Correctness.
   Qed.
   Hint Resolve eval_expr_list_incr: lower_clight.
 
+  Lemma eval_expr_list_entry:
+    forall (exs: list expr) (vals: list val) le1 m1 n,
+      Forall2 (eval_expr ge empty_env le1 m1) exs vals ->
+      Forall (fun e => exists j, e = Etempvar j tvalp /\ Plt j n) exs ->
+      Forall2 (fun e x => typeof e = tvalp /\
+                 forall le2, le_incr n le1 le2 ->
+                             eval_expr ge empty_env le2 m1 e x) exs vals.
+  Proof.
+    induction 1; intros; constructor.
+    - exploit Forall_inv; eauto. intros [? [-> ?]].
+      split; [reflexivity|]. intros le2 Hle2.
+      apply eval_Etempvar. rewrite Hle2 by assumption.
+      eapply eval_Etempvar_inv; eassumption.
+    - exploit Forall_inv_tail; eauto.
+  Qed.
+  Hint Resolve eval_expr_list_entry: lower_clight.
+
   Lemma forward_sim_Constr:
           forall sigma t c targs vs,
             S.has_constructor reg t c (map fst targs) ->
@@ -1784,6 +1724,43 @@ Section Correctness.
     intros (? & ? & ? & ? & ? & ? & ? & ? & ? & ? & ? & ?); eauto 12.
   Qed.
 
+  Definition wle (W: world) (m: mem) (W': world) (m': mem): Prop :=
+    wext W W' /\ Mem.unchanged_on (fun b _ => W b <> None) m m'.
+
+  Lemma wle_wlek: forall k W m W' m', wle W m W' m' -> wlek k W m W' m'.
+  Proof.
+    intros k W m W' m' [Hx Hu]. split; [exact Hx|].
+    eapply Mem.unchanged_on_implies; [exact Hu|].
+    intros b ofs Hb _. congruence.
+  Qed.
+  Hint Resolve wle_wlek: lower_clight.
+
+  Lemma val_rel_incr: forall W m v x,
+      val_rel W m v x ->
+      forall W' m',
+        wle W m W' m' ->
+        val_rel W' m' v x.
+  Proof.
+    intros W m v; revert W m.
+    induction v as [t c args IH | f args IH] using S.value_ind_strong;
+      intros W m x H W' m' Hw; inv H;
+      [eapply vr_constr | eapply vr_thunk];
+      solve [ assumption
+            | eapply clause_trans; [eassumption | apply wle_wlek; exact Hw]
+            | eapply Forall2_mono_Forall;
+              [exact IH | eassumption | intros a b Ha Hb; eauto] ].
+  Qed.
+  Hint Resolve val_rel_incr: lower_clight.
+
+  Lemma wle_wpres: forall W m W' m', wle W m W' m' -> wpres W m W' m'.
+  Proof.
+    intros W m W' m' Hw. split.
+    - destruct Hw as [Hx _]. exact Hx.
+    - intros v x Hr. eapply val_rel_incr; [exact Hr | exact Hw].
+  Qed.
+
+  Hint Resolve wle_wpres: lower_clight.
+
 End Correctness.
 
 Section HELPERS.
@@ -1861,5 +1838,152 @@ Section HELPERS.
   Lemma sem_cast_tulong_tvalp: forall (m: mem) n,
       sem_cast (Vlong n) tulong tvalp m = Some (Vlong n).
   Proof. intros m n. unfold sem_cast. simpl. rewrite Hptr64. reflexivity. Qed.
+
+  Lemma valid_pointer_unchanged: forall m m' b ofs,
+      Mem.unchanged_on (fun b0 _ => Mem.valid_block m b0) m m' ->
+      Mem.valid_pointer m b ofs = true ->
+      Mem.valid_pointer m' b ofs = true.
+  Proof.
+    intros m m' b ofs Hun Hvp.
+    apply Mem.valid_pointer_nonempty_perm in Hvp.
+    apply Mem.valid_pointer_nonempty_perm.
+    eapply Mem.perm_unchanged_on;
+      [exact Hun | eapply Mem.perm_valid_block; exact Hvp | exact Hvp].
+  Qed.
+
+  Lemma weak_valid_pointer_unchanged: forall m m' b ofs,
+      Mem.unchanged_on (fun b0 _ => Mem.valid_block m b0) m m' ->
+      Mem.weak_valid_pointer m b ofs = true ->
+      Mem.weak_valid_pointer m' b ofs = true.
+  Proof.
+    intros m m' b ofs Hun Hwp.
+    unfold Mem.weak_valid_pointer in *.
+    apply orb_true_iff. apply orb_true_iff in Hwp.
+    destruct Hwp as [H|H];
+      [left | right]; eapply valid_pointer_unchanged; eassumption.
+  Qed.
+
+  Section UNCHANGED.
+
+  Variables m m': mem.
+  Hypothesis Hun: Mem.unchanged_on (fun b0 _ => Mem.valid_block m b0) m m'.
+
+  Lemma vp_inj: forall b1 ofs b2 delta,
+      inject_id b1 = Some (b2, delta) ->
+      Mem.valid_pointer m b1 (Ptrofs.unsigned ofs) = true ->
+      Mem.valid_pointer m' b2 (Ptrofs.unsigned (Ptrofs.add ofs (Ptrofs.repr delta))) = true.
+  Proof.
+    intros b1 ofs b2 delta Hid Hv. unfold inject_id in Hid. inv Hid.
+    change (Ptrofs.repr 0) with Ptrofs.zero. rewrite Ptrofs.add_zero.
+    eapply valid_pointer_unchanged; eassumption.
+  Qed.
+
+  Lemma wvp_inj: forall b1 ofs b2 delta,
+      inject_id b1 = Some (b2, delta) ->
+      Mem.weak_valid_pointer m b1 (Ptrofs.unsigned ofs) = true ->
+      Mem.weak_valid_pointer m' b2 (Ptrofs.unsigned (Ptrofs.add ofs (Ptrofs.repr delta))) = true.
+  Proof.
+    intros b1 ofs b2 delta Hid Hv. unfold inject_id in Hid. inv Hid.
+    change (Ptrofs.repr 0) with Ptrofs.zero. rewrite Ptrofs.add_zero.
+    eapply weak_valid_pointer_unchanged; eassumption.
+  Qed.
+
+  Lemma wvp_no_overflow: forall b1 ofs b2 delta,
+      inject_id b1 = Some (b2, delta) ->
+      Mem.weak_valid_pointer m b1 (Ptrofs.unsigned ofs) = true ->
+      0 <= Ptrofs.unsigned ofs + Ptrofs.unsigned (Ptrofs.repr delta) <= Ptrofs.max_unsigned.
+  Proof.
+    intros b1 ofs b2 delta Hid _. unfold inject_id in Hid. inv Hid.
+    change (Ptrofs.repr 0) with Ptrofs.zero. rewrite Ptrofs.unsigned_zero.
+    pose proof (Ptrofs.unsigned_range_2 ofs). lia.
+  Qed.
+
+  Lemma vdp_inj: forall b1 ofs1 b2 ofs2 b1' delta1 b2' delta2,
+      b1 <> b2 ->
+      Mem.valid_pointer m b1 (Ptrofs.unsigned ofs1) = true ->
+      Mem.valid_pointer m b2 (Ptrofs.unsigned ofs2) = true ->
+      inject_id b1 = Some (b1', delta1) ->
+      inject_id b2 = Some (b2', delta2) ->
+      b1' <> b2' \/
+      Ptrofs.unsigned (Ptrofs.add ofs1 (Ptrofs.repr delta1))
+        <> Ptrofs.unsigned (Ptrofs.add ofs2 (Ptrofs.repr delta2)).
+  Proof.
+    intros. unfold inject_id in *. inv H2. inv H3. left. exact H.
+  Qed.
+
+  Lemma deref_loc_unchanged: forall ty loc ofs bf v,
+      deref_loc ty m loc ofs bf v -> deref_loc ty m' loc ofs bf v.
+  Proof.
+    intros ty loc ofs bf v Hd.
+    assert (Hload: forall ch a w, Mem.loadv ch m a = Some w -> Mem.loadv ch m' a = Some w).
+    { intros ch [| | | | |b o] w Hl; try discriminate.
+      simpl in *. eapply Mem.load_unchanged_on; [exact Hun | | exact Hl].
+      intros i _. eapply Mem.load_valid_access in Hl.
+      eapply Mem.valid_access_valid_block.
+      eapply Mem.valid_access_implies; [exact Hl | constructor]. }
+    inversion Hd; subst.
+    - eapply deref_loc_value; [eassumption | apply Hload; assumption].
+    - apply deref_loc_reference; assumption.
+    - apply deref_loc_copy; assumption.
+    - eapply deref_loc_bitfield. inv H. econstructor; eauto.
+  Qed.
+
+  Lemma eval_unchanged: forall le,
+      (forall a v, eval_expr ge empty_env le m a v ->
+                   exists v', eval_expr ge empty_env le m' a v' /\ Val.lessdef v v') /\
+      (forall a b ofs bf, eval_lvalue ge empty_env le m a b ofs bf ->
+                          eval_lvalue ge empty_env le m' a b ofs bf).
+  Proof.
+    intros le.
+    apply (eval_expr_lvalue_ind ge empty_env le m
+             (fun a v => exists v', eval_expr ge empty_env le m' a v' /\ Val.lessdef v v')
+             (fun a b ofs bf => eval_lvalue ge empty_env le m' a b ofs bf));
+      intros.
+    - eexists; split; [econstructor | apply Val.lessdef_refl].
+    - eexists; split; [econstructor | apply Val.lessdef_refl].
+    - eexists; split; [econstructor | apply Val.lessdef_refl].
+    - eexists; split; [econstructor | apply Val.lessdef_refl].
+    - eexists; split; [econstructor; eassumption | apply Val.lessdef_refl].
+    - eexists; split; [econstructor; eassumption | apply Val.lessdef_refl].
+    - destruct H0 as (v1' & Hev1 & Hld1).
+      edestruct (sem_unary_operation_inj inject_id m m' wvp_inj)
+        as (tv & Hsem & Hinj);
+        [ eassumption | exact (proj2 (val_inject_id _ _) Hld1) | ].
+      eexists; split;
+        [econstructor; eassumption | exact (proj1 (val_inject_id _ _) Hinj)].
+    - destruct H0 as (v1' & Hev1 & Hld1). destruct H2 as (v2' & Hev2 & Hld2).
+      edestruct (sem_binary_operation_inj inject_id m m' vp_inj wvp_inj
+                   wvp_no_overflow vdp_inj) as (tv & Hsem & Hinj);
+        [ eassumption | exact (proj2 (val_inject_id _ _) Hld1)
+        | exact (proj2 (val_inject_id _ _) Hld2) | ].
+      eexists; split;
+        [econstructor; eassumption | exact (proj1 (val_inject_id _ _) Hinj)].
+    - destruct H0 as (v1' & Hev1 & Hld1).
+      edestruct (sem_cast_inj inject_id m m' wvp_inj)
+        as (tv & Hsem & Hinj);
+        [ eassumption | exact (proj2 (val_inject_id _ _) Hld1) | ].
+      eexists; split;
+        [econstructor; eassumption | exact (proj1 (val_inject_id _ _) Hinj)].
+    - eexists; split; [econstructor | apply Val.lessdef_refl].
+    - eexists; split; [econstructor | apply Val.lessdef_refl].
+    - eexists; split;
+        [eapply eval_Elvalue; [eassumption | eapply deref_loc_unchanged; eassumption]
+        | apply Val.lessdef_refl].
+    - econstructor; eassumption.
+    - eapply eval_Evar_global; eassumption.
+    - destruct H0 as (v' & Hev & Hld). inv Hld. econstructor; eassumption.
+    - destruct H0 as (v' & Hev & Hld). inv Hld. eapply eval_Efield_struct; eassumption.
+    - destruct H0 as (v' & Hev & Hld). inv Hld. eapply eval_Efield_union; eassumption.
+  Qed.
+
+  Lemma mem_incr_of_unchanged: mem_incr m m'.
+  Proof.
+    intros ch b ofs v Hl.
+    eapply Mem.load_unchanged_on; [exact Hun | | exact Hl].
+    intros i _. eapply Mem.valid_access_valid_block.
+    eapply Mem.valid_access_implies; [eapply Mem.load_valid_access; exact Hl | constructor].
+  Qed.
+
+  End UNCHANGED.
 
 End HELPERS.
