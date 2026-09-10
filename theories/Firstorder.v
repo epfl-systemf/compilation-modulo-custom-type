@@ -508,7 +508,8 @@ ind_universes0 ind_variance0) x Hparam Hfo'); eauto.
       revert Heval; destruct_compose; intros.
       set (precond _ _ _ _ _ _ _ _) in Heval.
       pose proof (ProofIrrelevance.proof_irrelevance _ p0 p). subst.
-      eapply DefaultCorrect.compile_correct_wf with (Sigma' := Σ') (Gamma' := empty_locals) (h:=h) in Heval'.
+      eapply DefaultCorrect.compile_correct_wf_isFunction
+        with (Sigma' := Σ') (Gamma' := empty_locals) (h:=h) in Heval'.
       2: { intros. split; eapply assume_can_be_extracted; eauto. }
       2: { intros. eauto. }
       2: { intros. unfold verified_named_erasure_pipeline in Σ_erase.
@@ -518,11 +519,13 @@ ind_universes0 ind_variance0) x Hparam Hfo'); eauto.
       2: { exact (right_flags_in_term _ _
                     (proj1 (Transform.correctness post_verified_named_erasure_pipeline _ I))). }
       2: { constructor. }
+      2: { eapply isFunction_isfunction_named in o0; eauto.
+           destruct v''; cbn in *; try inversion o0; exact I. }
       destruct H4.
-      eapply eval_det in Heval' as [? ?]; try eapply Heval; eauto.
+      destruct Heval' as (vres & h'' & Hev & Hfun).
+      eapply eval_det in Hev as [? ?]; try eapply Heval; eauto.
       2: { econstructor. }
-      clear Heval H2. eapply isFunction_isfunction_named in o0; eauto.
-      destruct v''; cbn in H5; try inversion o0; inversion H5; eauto.
+      inversion H5; subst; cbn in *; congruence.
   Qed.
 
   Opaque compile_pipeline compile_malfunction_pipeline verified_named_erasure_pipeline.
@@ -554,8 +557,9 @@ ind_universes0 ind_variance0) x Hparam Hfo'); eauto.
        (mkApps (tInd i inst) []) HΣ expΣ expt wt Normalisation)).1 in
     forall Σ' (HΣ' : DefaultCorrect.malfunction_env_prop Σ_t Σ')
       (Hax : PCUICClassification.axiom_free Σ) h,
+    exists h',
     eval Σ' empty_locals h (compile_pipeline Σ (tConstruct i n inst) HΣ expΣ expt (existT _ _ wt))
-    h match Compile.lookup_constructor_args Σ_t i with
+    h' match Compile.lookup_constructor_args Σ_t i with
     | Some num_args => let num_args_until_m := firstn n num_args in
                       let index := #| filter (fun x => match x with 0 => true | _ => false end) num_args_until_m| in
                       SemanticsSpec.value_Int (Malfunction.Int, BinInt.Z.of_nat index)
@@ -566,6 +570,7 @@ ind_universes0 ind_variance0) x Hparam Hfo'); eauto.
     unshelve epose proof (Hthm := verified_malfunction_pipeline_theorem H H0 Σ Hax HΣ expΣ
     (tConstruct i n inst) expt (tConstruct i n inst) i inst [] wt fo Hnparam Normalisation _ _ _ Σ' HΣ' h);eauto.
     { eapply tConstruct_irred. }
+    destruct Hthm as (hh & Hthm). exists hh.
     cbn in Hthm.
     unshelve epose proof (Hthm' := verified_named_erasure_pipeline_fo H H0 Σ HΣ expΣ
     (tConstruct i n inst) expt (tConstruct i n inst) i inst [] fo Normalisation wt _ Hax);eauto.
@@ -683,8 +688,9 @@ ind_universes0 ind_variance0) x Hparam Hfo'); eauto.
            (tConstruct_tFix_discr i n inst)
            Hirred)))).1 in
   let vargs :=  map (compile_value_mf' Σ0 Σ_v) args in
+  exists h',
   eval Σ' empty_locals h (compile_pipeline Σ (mkApps (tConstruct i n inst) args) HΣ expΣ expt (existT _ _ wt))
-  h match Compile.lookup_constructor_args Σ_t i with
+  h' match Compile.lookup_constructor_args Σ_t i with
   | Some num_args => let num_args_until_m := firstn n num_args in
                     let index := #| filter (fun x => match x with 0 => false | _ => true end) num_args_until_m| in
                     Block (int_of_nat index, vargs)
@@ -695,6 +701,7 @@ Proof.
   unshelve epose proof (Hthm := verified_malfunction_pipeline_theorem H H0 Σ Hax HΣ expΣ
   (mkApps (tConstruct i n inst) args) expt (mkApps (tConstruct i n inst) args) i inst [] wt fo Hnparam Normalisation _ _ _ _ HΣ' h);eauto.
   { eapply mkApps_irred; eauto. eapply tConstruct_irred. eapply tConstruct_tFix_discr. }
+  destruct Hthm as (hh & Hthm). exists hh.
   cbn in Hthm.
   unshelve epose proof (Hthm' := verified_named_erasure_pipeline_fo H H0 Σ HΣ expΣ
   (mkApps (tConstruct i n inst) args) expt (mkApps (tConstruct i n inst) args) i inst [] fo Normalisation wt _ Hax);eauto.
@@ -1122,7 +1129,7 @@ Proof.
     realize_ADT _ _ [] [] adt [] All_nil ind v ->
     exists t expt (typing : ∥Σ ;;; [] |- t : tInd (mkInd kn ind) []∥),
     irred Σ [] t /\
-       forall h, eval [] empty_locals h (compile_pipeline Σ t wfΣ expΣ expt (existT _  (tInd (mkInd kn ind) []) typing)) h v.
+       forall h, exists h', eval [] empty_locals h (compile_pipeline Σ t wfΣ expΣ expt (existT _  (tInd (mkInd kn ind) []) typing)) h' v.
   Proof.
     rename H into HEnv. rename H0 into Hcompat. rename H1 into H.
     intros Σ HfoΣ Hfo Hnparam adt good wfΣ expΣ Hflag v ind Eind Hind Hlookup [step Hrel].
@@ -1305,7 +1312,7 @@ Proof.
         (exists t (expt : PCUICEtaExpand.expanded Σ [] (fst t))
                (wt : ∥ (Σ , univ_decl) ;;; [] |- fst t : tInd (mkInd kn (#|ind_bodies mind| - S (snd t))) [] ∥),
         irred Σ [] (fst t) /\
-        (forall h, eval [] empty_locals h (compile_pipeline Σ (fst t) wfΣ expΣ expt (_ ; wt)) h v)
+        (forall h, exists h', eval [] empty_locals h (compile_pipeline Σ (fst t) wfΣ expΣ expt (_ ; wt)) h' v)
         /\ (0 <= snd t) /\ (snd t < #|ind_bodies mind|) /\ T = Rel (#|ind_bodies mind| - S (snd t)))) v' (T::Ts)).
         {
           assert (Forall (fun T => exists l l', In (l ++ [T] ++ l') (nth ind (RocqType_to_camlType' (Σb:=[]) mind Hparam Hfo) [])) (T::Ts)).
@@ -1548,10 +1555,12 @@ Proof.
             { eapply red_eval with (args:=[]); eauto. }
             2: eapply Malfunction_ind_env_empty; eauto.
             cbn in Heval'.
+            destruct Heval' as (hh & Heval').
             assert ((compile_malfunction_pipeline expΣ e s).2 =
                      compile_pipeline _ t0 _ expΣ e (_ ; s)).
             { Transparent compile_pipeline. reflexivity. Opaque verified_named_erasure_pipeline. }
             rewrite H7 in Heval'; clear H7.
+            destruct H4 as (hh4 & H4).
             unshelve eapply eval_det in H4 as [? ?]; try apply Heval'; eauto.
             2: { intros. inversion H7. }
             2: { intros; econstructor. }
@@ -1622,7 +1631,8 @@ Proof.
                 Hparam Hindices Hmono Hfin empty_heap HfoΣ Hfo Hnparam H3 wfΣ
                 expΣ H4 v ind Eind Hind Hlookup Heval) as [t [Hexp [wt [Hirred Heval']]]]; eauto.
     clear Heval; rename Heval' into Heval.
-    intros h. specialize (Heval h). eexists; exists h.
+    intros h. destruct (Heval h) as (hh & Hev). clear Heval. rename Hev into Heval.
+    eexists; exists hh.
     split; eauto. intros h1 h2 v' Heval'.
     rewrite to_list_nth. { unfold adt in Hind. cbn in Hind. now rewrite RocqType_to_camlType'_length in Hind. }
     unshelve eapply isPure_heap_irr in Heval'.
@@ -1937,7 +1947,8 @@ Proof.
   clearbody Σval.
   symmetry in Hindval.
 
-  specialize (Heval' h). sq. cbn in Heval_compile.
+  destruct (Heval' h) as (hhv & Hev'). clear Heval'. rename Hev' into Heval'.
+  sq. cbn in Heval_compile.
 
   eapply eval_det in Heval'; try exact Heval_compile; eauto.
   2: { intros ? ? ? []. }
@@ -2721,7 +2732,8 @@ Proof.
   inversion Heval; subst.
   - specialize (Ht _ _ _ H8).
     unshelve eapply camlValue_to_RocqValue in Ht. 20:eauto. all:eauto; cbn.
-    destruct Ht as [t_coq [? [Ht_typ [Hirred Ht_eval]]]]. specialize (Ht_eval h2).
+    destruct Ht as [t_coq [? [Ht_typ [Hirred Ht_eval]]]].
+    destruct (Ht_eval h2) as (hht & Hte). clear Ht_eval. rename Hte into Ht_eval.
     eapply isPure_heap in H6; try eapply compile_pure; intros; cbn; eauto. cbn in H6.
     destruct H6 as [[? ? ] ?]. eapply isPure_heap in H11 as [? ?]; eauto.
     2:{ intros ? ? []. }
@@ -2744,7 +2756,8 @@ Proof.
     subst. sq. unfold adt. eapply RocqValue_to_CamlValue' with (t := tApp f t_coq). all:eauto.
   - specialize (Ht _ _ _ H7).
     unshelve eapply camlValue_to_RocqValue in Ht. 20:eauto. all: eauto; cbn.
-    destruct Ht as [t_coq [Hexpand_t [Ht_typ [Hirred Ht_eval]]]]. specialize (Ht_eval h2).
+    destruct Ht as [t_coq [Hexpand_t [Ht_typ [Hirred Ht_eval]]]].
+    destruct (Ht_eval h2) as (hht & Hte). clear Ht_eval. rename Hte into Ht_eval.
     eapply isPure_heap in H6; try eapply compile_pure; intros; cbn; eauto.
     2:{ inversion H4. }
     destruct H6 as [? ?]. rewrite nth_nth_error in H9.

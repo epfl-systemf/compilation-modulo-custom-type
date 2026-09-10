@@ -427,7 +427,7 @@ Section user_backend.
          blocks_until (List.length args) args < 200) ->
       EWellformed.wellformed (switch_off_box extraction_env_flags_mlf) Σ n t ->
       represents Γ [] s t ->
-      CompileCorrect.wellformed (map fst (compile_env uci uei upi Σ)) Γ
+      CompileCorrect.wellformed (map fst (compile_env uci uei upi Σ)) (map mangle Γ)
         (compile Σ uci uei upi s).
 
 Program Definition compile_to_malfunction :
@@ -443,7 +443,7 @@ Program Definition compile_to_malfunction :
   |}.
 Next Obligation. sq.
   erewrite (map_ext _ fst).
-  eapply (ucompile_wellformed _ 0 _ H2).
+  eapply (ucompile_wellformed [] 0 _ H2).
   eapply H3.
   eapply H4. eapply H5.
   intros. now destruct x.

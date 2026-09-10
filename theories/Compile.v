@@ -46,6 +46,31 @@ Definition blocks_until i (num_args : list nat) :=
 Definition nonblocks_until i num_args :=
     #| filter (fun x => match x with 0 => true | _ => false end) (firstn i num_args)|.
 
+(* The name the compiler binds a case scrutinee to before handing it to the
+   eliminator.  "$discr" is not a well-formed Rocq identifier, so it cannot
+   clash with a compiled binder. *)
+Definition discr_ident : Ident.t := "$discr".
+
+(* Source names are injected into a reserved prefix.  Every identifier the
+   compiler introduces on its own -- [discr_ident], "empty_match",
+   "__expanded" -- then lies outside the image of [mangle], so it is fresh by
+   construction rather than by hypothesis.  This is what mypatcher gets from
+   its generator; we have no generator, so we get it from an injection. *)
+Definition mangle (na : Ident.t) : Ident.t := String.append "v_" na.
+Arguments mangle : simpl never.
+
+Lemma mangle_inj y z : mangle y = mangle z -> y = z.
+Proof. unfold mangle. cbn. now intros [= ->]. Qed.
+
+Lemma mangle_not_discr na : mangle na <> discr_ident.
+Proof. unfold mangle, discr_ident. cbn. discriminate. Qed.
+
+Lemma mangle_not_expanded na : mangle na <> "__expanded".
+Proof. unfold mangle. cbn. discriminate. Qed.
+
+Lemma mangle_not_empty_match na : mangle na <> "empty_match".
+Proof. unfold mangle. cbn. discriminate. Qed.
+
 Definition Mcase : list nat * t * list (list Ident.t * t) -> t :=
  fun '(num_args, discr, brs) =>
    Mswitch (discr, mapi (fun i '(nms, b) =>
@@ -135,9 +160,9 @@ Section Compile.
 
   Equations? compile (t: term) : Malfunction.t
     by wf t (fun x y : EAst.term => size x < size y) :=
-      | tVar na => Mvar na
-      | tLambda nm bod => Mlambda ([(BasicAst.string_of_name nm)], compile bod)
-      | tLetIn nm dfn bod => Mlet ([Named ((BasicAst.string_of_name nm), compile dfn)], compile bod)
+      | tVar na => Mvar (mangle na)
+      | tLambda nm bod => Mlambda ([mangle (BasicAst.string_of_name nm)], compile bod)
+      | tLetIn nm dfn bod => Mlet ([Named (mangle (BasicAst.string_of_name nm), compile dfn)], compile bod)
       | tApp fn arg =>
           Mapply_u (compile fn) (compile arg)
       | tConst nm => Mglobal (Kernames.string_of_kername nm)
@@ -155,11 +180,14 @@ Section Compile.
       | tCase i mch brs =>
         match lookup_constructor_args Σ (fst i) with
         | Some num_args =>
-            user_elim_impl (fst i) num_args (compile mch) (map_InP brs (fun br H => (rev_map (fun nm => (BasicAst.string_of_name nm)) (fst br), compile (snd br))))
+            (* bind the scrutinee once: the eliminator receives a variable, so
+               it may mention it as often as it likes without re-evaluating *)
+            Mlet ([Named (discr_ident, compile mch)],
+                  user_elim_impl (fst i) num_args (Mvar discr_ident) (map_InP brs (fun br H => (rev_map (fun nm => mangle (BasicAst.string_of_name nm)) (fst br), compile (snd br)))))
        | None => Mstring "error: inductive not found"
         end
       | tFix mfix idx =>
-          let bodies := map_InP mfix (fun d H => ((BasicAst.string_of_name (d.(dname))), force_lambda (compile d.(dbody)))) in
+          let bodies := map_InP mfix (fun d H => (mangle (BasicAst.string_of_name (d.(dname))), force_lambda (compile d.(dbody)))) in
           Mlet ([Recursive bodies], Mvar (fst (nth (idx) bodies ("", Mstring ""))))
       | tProj (Kernames.mkProjection ind _ nargs) bod with lookup_record_projs Σ ind :=
         { | Some args => user_proj_impl ind args nargs (compile bod)

@@ -182,6 +182,21 @@ Fixpoint eval_fo (t: EAst.term) : EWcbvEvalNamed.value :=
     | _ => vClos "" (EAst.tVar "error") []
   end.
 
+(* [compile_value] only pins a target value when no closure is involved
+   ([no_clos_deep]).  A first-order block reaches [eval_fo] as nested
+   [vConstruct]s, so that side condition is discharged wherever the pipeline
+   theorem needs it.  The environment argument of [firstorder_evalue_block] is
+   irrelevant here -- only its shape matters. *)
+Lemma no_clos_deep_eval_fo Sigma X :
+  firstorder_evalue_block Sigma X -> no_clos_deep (eval_fo X).
+Proof.
+  revert X. apply: (firstorder_evalue_block_elim Sigma).
+  intros i n args Hlk Hfo IH. cbn. constructor.
+  rewrite Forall_forall. intros x Hx.
+  apply in_map_iff in Hx as (y & <- & Hy).
+  rewrite Forall_forall in IH. now apply IH.
+Qed.
+
 
 Section compile_value_mf.
 
@@ -423,7 +438,9 @@ Section malfunction_pipeline_theorem.
 
   Lemma verified_malfunction_pipeline_theorem_gen (efl := extraction_env_flags_mlf) Σ' :
     malfunction_env_prop Σ_t' Σ' ->
-    forall (h:heap), eval Σ' empty_locals h (compile_malfunction_pipeline expΣ expt typing).2 h (compile_value_mf Σ v).
+    forall (h:heap), exists h',
+      eval Σ' empty_locals h (compile_malfunction_pipeline expΣ expt typing).2 h'
+        (compile_value_mf Σ v).
   Proof.
     intros HΣ'; cbn.
     unshelve epose proof (verified_erasure_pipeline_theorem _ _ _ _ _ _ _ _ _ _ _ _ _ Heval); eauto.
@@ -498,12 +515,19 @@ Section malfunction_pipeline_theorem.
     - exact Hwfg.
     - exact Hwft.
     - constructor.
+    - eapply no_clos_deep_eval_fo.
+      unshelve epose proof (verified_erasure_pipeline_firstorder_evalue_block
+                              _ _ _ _ _ _ _ _ _ _ _ typing _ _); eauto.
     - rewrite Himpl_obs in Hname_obs.
       rewrite <- implement_box_fo in Hname_obs; eauto. 2: { eapply fo_v; eauto. }
       eapply represent_value_eval_fo in Hname_obs; eauto. 2: { eapply fo_v; eauto. }
       now rewrite Hname_obs in Hname_eval.
   Qed.
 
+  (* The general theorem: no first-orderness anywhere.  [compile_value_mf] is
+     replaced by [dval_rel], which is total, so this says something for every
+     program -- closures included.  [verified_malfunction_pipeline_theorem] is
+     this plus the reveal at first-order values. *)
   Lemma verified_named_erasure_pipeline_fo :
     firstorder_evalue_block Σ_v (compile_value_box (PCUICExpandLets.trans_global_env Σ) v []).
   Proof.
@@ -600,7 +624,9 @@ Section malfunction_pipeline_theorem_red.
 
   Lemma verified_malfunction_pipeline_theorem (efl := extraction_env_flags_mlf) Σ' :
     malfunction_env_prop Σ_t' Σ' ->
-    forall h, eval Σ' empty_locals h (compile_malfunction_pipeline expΣ expt typing).2 h (compile_value_mf Σ v).
+    forall h, exists h',
+      eval Σ' empty_locals h (compile_malfunction_pipeline expΣ expt typing).2 h'
+        (compile_value_mf Σ v).
   Proof.
     now eapply verified_malfunction_pipeline_theorem_gen.
   Qed.
@@ -694,7 +720,7 @@ Section malfunction_pipeline_wellformed.
     destruct_compose; intro; cbn.
     unfold compile_to_malfunction, transform at 1. cbn.
     epose proof (correctness (@verified_named_erasure_pipeline _ _) _ _) as [? [? [? ?]]]. destruct H2.
-    eapply (compile_wellformed _ 0); eauto.
+    eapply (compile_wellformed [] 0); eauto.
     eapply few_enough_blocks; eauto.
   Qed.
 
@@ -758,6 +784,86 @@ Section malfunction_pipeline_wellformed.
   Qed.
 
 End malfunction_pipeline_wellformed.
+
+(* ------------------------------------------------------------------ *)
+(* The general theorem, at an arbitrary type.  No first-orderness       *)
+(* anywhere: [compile_value_mf] is replaced by [dval_rel], which is     *)
+(* total, so this says something for every program, closures included.  *)
+(* It lives in its own section because the one above fixes [typing] at  *)
+(* an inductive type.                                                   *)
+(* ------------------------------------------------------------------ *)
+Section malfunction_pipeline_general.
+
+  Variable HP : Pointer.
+  Variable HH : Heap.
+
+  Variable Σ : global_env_ext_map.
+  Variable HΣ : wf_ext Σ.
+  Variable expΣ : expanded_global_env Σ.1.
+
+  Variable t : term.
+  Variable expt : expanded Σ.1 [] t.
+
+  Variable T : term.
+  Variable Normalisation : forall Σ0 : global_env_ext, wf_ext Σ0 -> NormalizationIn Σ0.
+  Variable typing : ∥Σ ;;; [] |- t : T∥.
+
+  Variable v : term.
+  Variable Heval : ∥PCUICWcbvEval.eval Σ t v∥.
+
+  Let Σ_t' := (transform verified_named_erasure_pipeline (Σ, t)
+                 (precond _ _ _ _ expΣ expt typing _)).1.
+
+  Import SemanticsSpec.
+
+  Lemma malfunction_pipeline_theorem_any_type (efl := extraction_env_flags_mlf) Σ' :
+    malfunction_env_prop Σ_t' Σ' ->
+    forall (h:heap), exists x h' W' v_named,
+      eval Σ' empty_locals h (compile_malfunction_pipeline expΣ expt typing).2 h' x /\
+      ∥ EWcbvEvalNamed.eval Σ_t' []
+          (transform verified_named_erasure_pipeline (Σ, t)
+             (precond _ _ _ _ expΣ expt typing _)).2 v_named ∥ /\
+      DefaultCorrect.dval_rel Σ_t' W' h' v_named x.
+  Proof.
+    intros HΣ' h.
+    pose proof (preservation verified_named_erasure_pipeline (Σ, t)) as Hcorr.
+    unshelve eapply Hcorr in Heval as Hev; [ eapply precond; eauto | ].
+    destruct Hev as [v_named [[Hname_eval] Hname_obs]].
+    assert (Hb : forall (i : inductive) mb ob,
+               EGlobalEnv.lookup_inductive Σ_t' i = Some (mb, ob) ->
+               #|EAst.ind_ctors ob| < Z.to_nat Malfunction.Int63.wB /\
+               forall n b, nth_error (EAst.ind_ctors ob) n = Some b ->
+                 EAst.cstr_nargs b < int_to_nat PArray.max_length).
+    { intros. split; eapply assume_can_be_extracted; eauto. }
+    assert (Hl : forall na, Malfunction.Ident.Map.find (mangle na) empty_locals =
+                   match lookup [] na with
+                   | Some v0 => compile_value Σ_t' v0
+                   | _ => fail "notfound"
+                   end).
+    { intros. reflexivity. }
+    assert (Hwfg : wf_globals Σ_t')
+      by exact (right_flags_in_glob _ _
+                  (proj1 (correctness verified_named_erasure_pipeline _ _))).
+    assert (Hwft : @EWellformed.wellformed mlf_named_flags Σ_t' 0
+                     (transform verified_named_erasure_pipeline (Σ, t)
+                        (precond _ _ _ _ expΣ expt typing _)).2)
+      by exact (right_flags_in_term _ _
+                  (proj1 (correctness verified_named_erasure_pipeline _ _))).
+    destruct (DefaultCorrect.compile_correct_wf_rel Σ_t' Σ' _ v_named [] empty_locals
+                Hb Hl HΣ' Hwfg Hwft ltac:(constructor) Hname_eval h)
+      as (x & h' & W' & Hev & Hrel).
+    exists x, h', W', v_named.
+    split; [ | split; [ sq; exact Hname_eval | exact Hrel ] ].
+    unfold compile_malfunction_pipeline, verified_malfunction_pipeline.
+    destruct_compose; intro Hpre; cbn.
+    unfold compile_to_malfunction, transform at 1. cbn.
+    exact Hev.
+  Qed.
+
+End malfunction_pipeline_general.
+
+About malfunction_pipeline_theorem_any_type.
+Print Assumptions malfunction_pipeline_theorem_any_type.
 
 About verified_malfunction_pipeline_theorem.
 Print Assumptions verified_malfunction_pipeline_theorem.

@@ -57,7 +57,8 @@ MetaRocq Run Print mli rocq_true.
   extracted programs itself. To do so, it relies on an `opam` installation to be available in the running 
   environment of the Rocq process, which should include the `malfunction` package. *)
 
-Set Verified Extraction Opam Path "/usr/local/bin/opam".
+(* Set Verified Extraction Opam Path "/usr/local/bin/opam". *)
+Set Verified Extraction Opam Path "/opt/homebrew/bin/opam".
 
 (** For quick testing of extracted code, one can build the code as a plugin, which can be dynamically loaded 
     with Rocq and run directly. The value of the program should be firstorder so that it can be read back as a 

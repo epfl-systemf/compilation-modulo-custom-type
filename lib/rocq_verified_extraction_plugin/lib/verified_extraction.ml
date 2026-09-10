@@ -684,6 +684,16 @@ type compilation_result =
 | SharedLib of string list * Reify.reifyable_type list * string
 | StandaloneProgram of string
 
+let darwin =
+  let cached = lazy (
+    try
+      let ic = Unix.open_process_in "uname -s" in
+      let l = input_line ic in
+      ignore (Unix.close_process_in ic);
+      String.trim l = "Darwin"
+    with _ -> false)
+  in fun () -> Lazy.force cached
+
 let compile opts names tyinfos fname =
   match opts.program_type with
   | None -> None
@@ -712,9 +722,18 @@ let compile opts names tyinfos fname =
       let cmxfile =  Filename.chop_extension fname ^ ".cmx" in
       let cmxsfile = Filename.chop_extension fname ^ ".cmxs" in
       (* Build the shared library *)
+      (* macOS resolves symbols in a flat namespace, so a plugin .cmxs loaded
+         after another one binds its [caml_shared_startup__*] references (code
+         bounds and GC frametable) to the *first* loaded definition.  Rocq has
+         already loaded the FFI and the extraction plugins, so without this the
+         GC uses the wrong frame descriptors for freshly loaded extracted code
+         and values come back corrupted.  Keep those symbols local. *)
+      let hide_startup =
+        if darwin () then " -ccopt \"-Wl,-unexported_symbol,_caml_shared_startup__*\"" else ""
+      in
       let link_cmd =
-        Printf.sprintf "%s opt -shared -package %s -o %s %s" ocamlfind
-         (String.concat "," packages) cmxsfile cmxfile
+        Printf.sprintf "%s opt -shared%s -package %s -o %s %s" ocamlfind
+         hide_startup (String.concat "," packages) cmxsfile cmxfile
       in
       let _out, _err = execute opts link_cmd in
       Some (SharedLib (names, tyinfos, cmxsfile))
