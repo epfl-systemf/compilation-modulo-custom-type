@@ -246,7 +246,7 @@ Section ArrayBackend.
       inner_inv W m (S.VConstr t c vs) x ->
       inv_top W m (S.VConstr t c vs) x.
 
-  Variable uti: thunk_impl.
+  Variable uti: clos_impl.
   Variable uai: apply_impl.
 
   Notation grel := (LowerClightCorrect.val_rel reg fenv ge uei_top uai backend vbackend inv_top).
@@ -1555,7 +1555,7 @@ Section ArrayBackend.
   Qed.
 
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
-  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
+  Variable alloc_ok_clos: S.var -> list S.value -> Prop.
   Hypothesis alloc_ok_list: forall c vs,
       alloc_ok "List" c vs -> array_alloc_ok "List" c vs.
 
@@ -1725,7 +1725,7 @@ Section ArrayBackend.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok alloc_ok_clos Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel W m) vs vals ->
       wfW W m ->
@@ -1759,19 +1759,19 @@ Section ArrayBackend.
           S.lookup_fun Phi f = Some (params, body, tlab) ->
           (Datatypes.length vs <= Datatypes.length params)%nat ->
           Forall (S.wf_value reg) vs ->
-          alloc_ok_thunk f vs ->
+          alloc_ok_clos f vs ->
           exists le' (W': world) m' x,
             Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
             wpresW W m W' m' /\
             wfW W' m' /\
             eval_expr ge empty_env le' m' te x /\
-            grel W' m' (S.VThunk f vs) x /\
+            grel W' m' (S.VClos f vs) x /\
             Ple (gen_next g) (gen_next g') /\
             le_incr (gen_next g) le le' /\
             (exists ri, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
 
   Definition forward_sim_array :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk (ccuci reg inner_uci) uei_top uti uai
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_clos (ccuci reg inner_uci) uei_top uti uai
       backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct funs_small uti_correct cuei_res_shape uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.

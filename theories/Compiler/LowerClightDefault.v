@@ -230,7 +230,7 @@ Section Default.
   Variable uei_top: S.typename -> elim_impl.
   Variable inv_top: world -> mem -> S.value -> val -> Prop.
 
-  Definition uti: thunk_impl :=
+  Definition uti: clos_impl :=
     fun f exs =>
       match fenv f with
       | Some (fid, n) =>
@@ -241,7 +241,7 @@ Section Default.
                Sassign (slot p 1) (c_int (Z.of_nat (length exs))) ·
                store_fields p 1 exs,
                Etempvar p tvalp)
-      | None => fail (msg "uti: unbound function in Thunk")
+      | None => fail (msg "uti: unbound function in Clos")
       end.
 
   Definition uai: apply_impl :=
@@ -434,7 +434,7 @@ Section Default.
     apply IHForall2; assumption.
   Qed.
 
-  Lemma thunk_apply_hit:
+  Lemma clos_apply_hit:
     forall f fid n bf b (vs: list S.value) xs mm,
       fenv f = Some (fid, n) ->
       Genv.find_symbol ge fid = Some bf ->
@@ -1536,10 +1536,11 @@ Section Default.
   Variable custom_funs: list (S.var * custom_impl).
 
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
-  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
+  Variable alloc_ok_clos: S.var -> list S.value -> Prop.
 
   Hypothesis uei_top_boxed: forall t, uei_top t = uei t.
-  Hypothesis vbackend_kdef: forall v, vbackend v = kdef.
+  Hypothesis vbackend_kdef: forall t c vs, vbackend (S.VConstr t c vs) = kdef.
+  Hypothesis vbackend_kdef_clos: forall f vs, vbackend (S.VClos f vs) = kdef.
   Hypothesis inv_top_boxed: forall W m v x, boxed_inv W m v x -> inv_top W m v x.
 
   Lemma uei_res_shape': forall t scrut_e lbrs def g sbody res_e g',
@@ -1633,7 +1634,7 @@ Section Default.
       find (fun '(id, _) => String.eqb id f) custom_funs = Some (f, fd) ->
       fenv f = Some (fid, n) ->
       Datatypes.length xs = Datatypes.length vs ->
-      S.eval reg alloc_ok alloc_ok_thunk Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
+      S.eval reg alloc_ok alloc_ok_clos Phi (S.extend_env_list S.ENil (map fst xs) vs) body v ->
       Forall (S.wf_value reg) vs ->
       Forall2 (grel W m) vs vals ->
       wfW W m ->
@@ -1661,13 +1662,13 @@ Section Default.
           S.lookup_fun Phi f = Some (params, body, tlab) ->
           (Datatypes.length vs <= Datatypes.length params)%nat ->
           Forall (S.wf_value reg) vs ->
-          alloc_ok_thunk f vs ->
+          alloc_ok_clos f vs ->
           exists le' W' m' x,
             Clight2.exec_stmt ge empty_env le m s E0 le' m' Out_normal /\
             LowerClightCorrect.wpres reg fenv ge uei_top uai backend vbackend inv_top W m W' m' /\
             wfW W' m' /\
             eval_expr ge empty_env le' m' te x /\
-            grel W' m' (S.VThunk f vs) x /\
+            grel W' m' (S.VClos f vs) x /\
             Ple (gen_next g) (gen_next g') /\
             le_incr (gen_next g) le le' /\
             (exists ri, te = Etempvar ri tvalp /\ Plt ri (gen_next g')).
@@ -1827,19 +1828,19 @@ Section Default.
       - eapply Plt_Ple_trans; [apply Hwf0; exact Hb0 | exact Hnbm]. }
     split; [apply eval_Etempvar; exact Hp0le1|].
     split.
-    { eapply LowerClightCorrect.vr_thunk with (ws := xs);
+    { eapply LowerClightCorrect.vr_clos with (ws := xs);
         [ apply val_casted_ptr_ptr
         | eapply Forall2_impl; [|exact Hvr];
           intros ?? Hr; eapply LowerClightCorrect.val_rel_incr; [exact Hr | exact Hstep]
         | ].
-      rewrite vbackend_kdef. intros W'' m'' Hincr''.
+      rewrite vbackend_kdef_clos. intros W'' m'' Hincr''.
       assert (HW'b: W' b = Some kdef) by (unfold W'; destruct (eq_block b b); congruence).
       assert (Hlenxs: Datatypes.length xs = Datatypes.length vs)
         by (symmetry; eapply Forall2_length; exact Hvr).
       assert (Hcastx: Forall (fun w => val_casted w tvalp) xs).
       { clear -Hvr. induction Hvr; constructor; auto.
         eapply LowerClightCorrect.val_rel_casted; eassumption. }
-      eapply thunk_apply_hit with (fid := fid) (bf := bf);
+      eapply clos_apply_hit with (fid := fid) (bf := bf);
         [ exact Ef
         | exact Hsymf
         | lia
@@ -1857,13 +1858,13 @@ Section Default.
   Qed.
 
   Definition forward_sim_default :=
-    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_thunk uci uei_top uti uai
+    LowerClightCorrect.forward_sim reg fenv Phi ge alloc_ok alloc_ok_clos uci uei_top uti uai
       backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct' funs_small uti_correct' uei_res_shape' uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.
 
   Definition forward_sim_call_default :=
-    LowerClightCorrect.forward_sim_call reg fenv Phi ge alloc_ok alloc_ok_thunk uci uei_top uti uai
+    LowerClightCorrect.forward_sim_call reg fenv Phi ge alloc_ok alloc_ok_clos uci uei_top uti uai
       backend vbackend wfW inv_top
       custom_funs constrs_small uci_correct' funs_small uti_correct' uei_res_shape' uai_res_shape
       fenv_arity fun_compiled forward_sim_funcall_custom Phi_wf.

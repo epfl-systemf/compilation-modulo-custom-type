@@ -13,18 +13,18 @@ Module SP := SortProgram.
 Section EvalDet.
   Variable reg: S.type_registry.
   Variable alloc_ok: S.typename -> S.cname -> list S.value -> Prop.
-  Variable alloc_ok_thunk: S.var -> list S.value -> Prop.
+  Variable alloc_ok_clos: S.var -> list S.value -> Prop.
   Variable Phi: S.fundefs.
 
   Lemma eval_deterministic:
-    (forall sigma e v1, S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v1 ->
-        forall v2, S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v2 -> v1 = v2)
-    /\ (forall sigma es vs1, S.eval_args reg alloc_ok alloc_ok_thunk Phi sigma es vs1 ->
-        forall vs2, S.eval_args reg alloc_ok alloc_ok_thunk Phi sigma es vs2 -> vs1 = vs2).
+    (forall sigma e v1, S.eval reg alloc_ok alloc_ok_clos Phi sigma e v1 ->
+        forall v2, S.eval reg alloc_ok alloc_ok_clos Phi sigma e v2 -> v1 = v2)
+    /\ (forall sigma es vs1, S.eval_args reg alloc_ok alloc_ok_clos Phi sigma es vs1 ->
+        forall vs2, S.eval_args reg alloc_ok alloc_ok_clos Phi sigma es vs2 -> vs1 = vs2).
   Proof.
-    apply (S.eval_mut reg alloc_ok alloc_ok_thunk Phi
-      (fun sigma e v1 => forall v2, S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v2 -> v1 = v2)
-      (fun sigma es vs1 => forall vs2, S.eval_args reg alloc_ok alloc_ok_thunk Phi sigma es vs2 -> vs1 = vs2)).
+    apply (S.eval_mut reg alloc_ok alloc_ok_clos Phi
+      (fun sigma e v1 => forall v2, S.eval reg alloc_ok alloc_ok_clos Phi sigma e v2 -> v1 = v2)
+      (fun sigma es vs1 => forall vs2, S.eval_args reg alloc_ok alloc_ok_clos Phi sigma es vs2 -> vs1 = vs2)).
     - intros sigma x v Hl v2 H2. inversion H2; subst. congruence.
     - intros sigma x e1 e2 v1 v He1 IH1 He2 IH2 v2 H2.
       clear He1 He2. inversion H2; subst.
@@ -77,12 +77,12 @@ Section EvalDet.
   Qed.
 End EvalDet.
 
-Lemma eval_det: forall reg alloc_ok alloc_ok_thunk Phi sigma e v1 v2,
-  S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v1 ->
-  S.eval reg alloc_ok alloc_ok_thunk Phi sigma e v2 -> v1 = v2.
+Lemma eval_det: forall reg alloc_ok alloc_ok_clos Phi sigma e v1 v2,
+  S.eval reg alloc_ok alloc_ok_clos Phi sigma e v1 ->
+  S.eval reg alloc_ok alloc_ok_clos Phi sigma e v2 -> v1 = v2.
 Proof.
-  intros reg alloc_ok alloc_ok_thunk Phi sigma e v1 v2 H1 H2.
-  exact (proj1 (eval_deterministic reg alloc_ok alloc_ok_thunk Phi) sigma e v1 H1 v2 H2).
+  intros reg alloc_ok alloc_ok_clos Phi sigma e v1 v2 H1 H2.
+  exact (proj1 (eval_deterministic reg alloc_ok alloc_ok_clos Phi) sigma e v1 H1 v2 H2).
 Qed.
 
 Local Open Scope Z_scope.
@@ -382,7 +382,7 @@ Section Discharge.
       inv_top W m (S.VConstr "Char" c vs) x
       <-> x = Vlong (Int64.repr (LowerClightChar.charval (S.VConstr "Char" c vs))).
 
-  Variable uti: thunk_impl.
+  Variable uti: clos_impl.
   Variable uai: apply_impl.
 
   Notation cval_rel := (LowerClightCorrect.val_rel SP.reg fenv ge uei_top uai backend vbackend inv_top).

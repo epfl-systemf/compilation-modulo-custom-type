@@ -167,7 +167,7 @@ Fixpoint vsize (v: S.value): nat :=
   | S.VConstr _ _ args =>
       S ((fix vsizes (vs: list S.value): nat :=
             match vs with [] => 0%nat | x :: r => (vsize x + vsizes r)%nat end) args)
-  | S.VThunk _ args =>
+  | S.VClos _ args =>
       S ((fix vsizes (vs: list S.value): nat :=
             match vs with [] => 0%nat | x :: r => (vsize x + vsizes r)%nat end) args)
   end.
@@ -940,7 +940,7 @@ Module CharPrint.
          SortCompile.Char.backend SortCompile.Char.kdef SortCompile.Char.vbackend
          SortCompile.Char.world_inv SortCompile.Char.world_inv_stable
          SortCompile.Char.uei_top SortCompile.Char.inv_top
-         malloc_link funs_small (fun _ _ => True) SortCompile.Char.vbackend_kdef
+         malloc_link funs_small (fun _ _ => True) SortCompile.Char.vbackend_kdef_clos
          fenv_arity fenv_symbol).
 
 End CharPrint.

@@ -131,7 +131,9 @@ Module Default.
   Lemma world_inv_stable: forall W m W' m',
       world_inv W m -> LowerClightCorrect.wle backend W m W' m' -> world_inv W' m'.
   Proof. intros; exact I. Qed.
-  Lemma vbackend_kdef: forall v, vbackend v = kdef.
+  Lemma vbackend_kdef: forall t c vs, vbackend (S.VConstr t c vs) = kdef.
+  Proof. reflexivity. Qed.
+  Lemma vbackend_kdef_clos: forall f vs, vbackend (S.VClos f vs) = kdef.
   Proof. reflexivity. Qed.
   Lemma backend_dec: forall k1 k2: backend, {k1 = k2} + {k1 <> k2}.
   Proof. decide equality. Qed.
@@ -288,7 +290,7 @@ Module Default.
   Definition forward_sim_sort_default :=
     LowerClightDefault.forward_sim_default SP.reg fenv SP.program ge Hptr64
       backend kdef vbackend world_inv world_inv_stable uei_top inv_top malloc_link tags_lt constrs_small funs_small
-      custom_funs alloc_ok (fun _ _ => True) uei_top_boxed vbackend_kdef inv_top_boxed
+      custom_funs alloc_ok (fun _ _ => True) uei_top_boxed vbackend_kdef vbackend_kdef_clos inv_top_boxed
       fenv_arity fenv_symbol fun_compiled forward_sim_funcall_custom Phi_wf.
 
   Lemma init_mem_exists: exists m0, Genv.init_mem cprog = Some m0.
@@ -311,7 +313,7 @@ Module Default.
     destruct init_mem_exists as [m0 Hm0].
     destruct (LowerClightDefault.forward_sim_call_default SP.reg fenv SP.program ge Hptr64
                 backend kdef vbackend world_inv world_inv_stable uei_top inv_top malloc_link tags_lt constrs_small funs_small
-                custom_funs alloc_ok (fun _ _ => True) uei_top_boxed vbackend_kdef inv_top_boxed
+                custom_funs alloc_ok (fun _ _ => True) uei_top_boxed vbackend_kdef vbackend_kdef_clos inv_top_boxed
                 fenv_arity fenv_symbol fun_compiled forward_sim_funcall_custom Phi_wf
                 "main"%string [] _ None [] _ (fun _ => None) m0 []
                 26%positive 0%nat
@@ -343,7 +345,9 @@ Module Char.
   Lemma world_inv_stable: forall W m W' m',
       world_inv W m -> LowerClightCorrect.wle backend W m W' m' -> world_inv W' m'.
   Proof. intros; exact I. Qed.
-  Lemma vbackend_kdef: forall v, vbackend v = kdef.
+  Lemma vbackend_kdef: forall t c vs, vbackend (S.VConstr t c vs) = kdef.
+  Proof. reflexivity. Qed.
+  Lemma vbackend_kdef_clos: forall f vs, vbackend (S.VClos f vs) = kdef.
   Proof. reflexivity. Qed.
   Lemma backend_dec: forall k1 k2: backend, {k1 = k2} + {k1 <> k2}.
   Proof. decide equality. Qed.
@@ -617,7 +621,7 @@ Module Char.
          cl_a cl_b cl_ne char_le_install)
       Phi_wf Default.funs_small (LowerClightDefault.uai_res_shape Φ)
       (LowerClightDefault.uti_correct' SP.reg fenv Φ ge Hptr64 backend kdef vbackend world_inv world_inv_stable uei_top inv_top
-         malloc_link Default.funs_small (fun _ _ => True) vbackend_kdef fenv_arity fenv_symbol).
+         malloc_link Default.funs_small (fun _ _ => True) vbackend_kdef_clos fenv_arity fenv_symbol).
 
   Definition forward_sim_call_sort_char :=
     LowerClightChar.forward_sim_call_char SP.reg fenv Φ ge Hptr64
@@ -636,7 +640,7 @@ Module Char.
          cl_a cl_b cl_ne char_le_install)
       Phi_wf Default.funs_small (LowerClightDefault.uai_res_shape Φ)
       (LowerClightDefault.uti_correct' SP.reg fenv Φ ge Hptr64 backend kdef vbackend world_inv world_inv_stable uei_top inv_top
-         malloc_link Default.funs_small (fun _ _ => True) vbackend_kdef fenv_arity fenv_symbol).
+         malloc_link Default.funs_small (fun _ _ => True) vbackend_kdef_clos fenv_arity fenv_symbol).
 
   Lemma init_mem_exists: exists m0, Genv.init_mem cprog = Some m0.
   Proof.

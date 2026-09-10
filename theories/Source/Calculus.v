@@ -13,7 +13,7 @@ Inductive exp :=
 | Constr (t: typename) (c: cname) (args: list (typename * exp))
 | Elim (t: typename) (e: exp)
     (branches: list (cname * list var * exp)) (default: exp)
-| Thunk (f: var) (args: list exp)
+| Clos (f: var) (args: list exp)
 | Apply (e: exp) (args: list exp).
 
 Definition branch: Type := (cname * list var * exp)%type.
@@ -27,11 +27,11 @@ Definition MkBranch (c: cname) (binders: list var) (body: exp): branch :=
 
 Inductive value: Type :=
 | VConstr (t: typename) (c: cname) (args: list value)
-| VThunk (f: var) (args: list value).
+| VClos (f: var) (args: list value).
 
 Fixpoint value_ind_strong (P: value -> Prop)
   (Hc: forall t c args, Forall P args -> P (VConstr t c args))
-  (Ht: forall f args, Forall P args -> P (VThunk f args))
+  (Ht: forall f args, Forall P args -> P (VClos f args))
   (v: value) {struct v}: P v :=
   let fix go (l: list value): Forall P l :=
     match l return Forall P l with
@@ -40,15 +40,15 @@ Fixpoint value_ind_strong (P: value -> Prop)
     end in
   match v with
   | VConstr t c args => Hc t c args (go args)
-  | VThunk f args => Ht f args (go args)
+  | VClos f args => Ht f args (go args)
   end.
 
-Definition thunk_typename: typename := "Thunk"%string.
+Definition clos_typename: typename := "Clos"%string.
 Inductive value_has_type: value -> typename -> Prop :=
 | vht_constr: forall t c args,
     value_has_type (VConstr t c args) t
-| vht_thunk: forall f args,
-    value_has_type (VThunk f args) thunk_typename.
+| vht_clos: forall f args,
+    value_has_type (VClos f args) clos_typename.
 
 Definition type_decl: Type := (typename * list (cname * list typename))%type.
 Definition type_registry: Type := list type_decl.
@@ -113,7 +113,7 @@ Fixpoint find_branch (branches: list branch) (c: cname): option branch :=
 Section EvalReg.
   Variable reg: type_registry.
   Variable alloc_ok: typename -> cname -> list value -> Prop.
-  Variable alloc_ok_thunk: var -> list value -> Prop.
+  Variable alloc_ok_clos: var -> list value -> Prop.
 
   Inductive eval (Φ: fundefs): env -> exp -> value -> Prop :=
   | eval_var: forall σ x v,
@@ -147,14 +147,14 @@ Section EvalReg.
       find_branch branches c = None ->
       eval Φ σ default v ->
       eval Φ σ (Elim t scrut branches default) v
-  | eval_thunk: forall σ f args vs params body tlab,
+  | eval_clos: forall σ f args vs params body tlab,
       eval_args Φ σ args vs ->
       lookup_fun Φ f = Some (params, body, tlab) ->
       length vs <= length params ->
-      alloc_ok_thunk f vs ->
-      eval Φ σ (Thunk f args) (VThunk f vs)
+      alloc_ok_clos f vs ->
+      eval Φ σ (Clos f args) (VClos f vs)
   | eval_apply: forall σ e_k args f vs_captured vs_args params body tlab v,
-      eval Φ σ e_k (VThunk f vs_captured) ->
+      eval Φ σ e_k (VClos f vs_captured) ->
       eval_args Φ σ args vs_args ->
       lookup_fun Φ f = Some (params, body, tlab) ->
       length params = length vs_captured + length vs_args ->
@@ -180,9 +180,9 @@ Section EvalReg.
       Forall2 value_has_type args arg_types ->
       Forall wf_value args ->
       wf_value (VConstr t c args)
-  | wf_value_thunk: forall f args,
+  | wf_value_clos: forall f args,
       Forall wf_value args ->
-      wf_value (VThunk f args).
+      wf_value (VClos f args).
 
   Inductive wf_env: env -> Prop :=
   | wf_env_nil: wf_env ENil
@@ -220,12 +220,12 @@ Section EvalReg.
                  pose proof (H H2) as Hw; clear H;
                  match type of Hw with
                  | wf_value (VConstr _ _ _) => inversion Hw; subst
-                 | wf_value (VThunk _ _) => inversion Hw; subst
+                 | wf_value (VClos _ _) => inversion Hw; subst
                  | _ => idtac
                  end
              end;
       eauto 10 using lookup_wf, wf_env_cons, wf_extend_env_list, wf_env_nil, wf_app,
-                     wf_value_constr, wf_value_thunk.
+                     wf_value_constr, wf_value_clos.
   Qed.
 
 End EvalReg.

@@ -306,11 +306,11 @@ Section Lowering.
                           list (cname * list (var * ident) * (statement * expr)) ->
                           (statement * expr) ->
                           mon (statement * expr).
-  Definition thunk_impl := var -> list expr -> mon (statement * expr).
+  Definition clos_impl := var -> list expr -> mon (statement * expr).
   Definition apply_impl := expr -> list expr -> mon (statement * expr).
   Variable user_constr_impl: typename -> cname -> constr_impl.
   Variable user_elim_impl: typename -> elim_impl.
-  Variable user_thunk_impl: thunk_impl.
+  Variable user_clos_impl: clos_impl.
   Variable user_apply_impl: apply_impl.
 
   (* Custom function implementations (replacing the body without inlining) *)
@@ -414,9 +414,9 @@ Section Lowering.
         '(sbody, res_e) <- user_elim_impl t scrut_e lowered_brs (sd, def_e) ;;
         ret (ss · sbody, res_e)
 
-    | Thunk f args =>
+    | Clos f args =>
         '(sa, exs) <- lower_args lower_exp rho args ;;
-        '(st, te) <- user_thunk_impl f exs ;;
+        '(st, te) <- user_clos_impl f exs ;;
         ret (Ssequence sa st, te)
 
     | Apply ek args =>
@@ -482,7 +482,7 @@ Definition prog_max_arity (Phi: fundefs): nat :=
 Definition build_program
   (fenv: var -> option (ident * nat)) (first_temp: positive)
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
-  (uti: thunk_impl) (uai: apply_impl)
+  (uti: clos_impl) (uai: apply_impl)
   (custom_funs: list (var * custom_impl))
   (main_id: ident) (Phi: fundefs): res Clight.program :=
   do defs <- lower_fundefs fenv first_temp uci uei uti uai custom_funs Phi;
@@ -506,7 +506,7 @@ Fixpoint assign_funs (Phi: fundefs) (next: positive): fenv_map :=
 
 Definition build_program_auto
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
-  (uti: thunk_impl) (uai: apply_impl)
+  (uti: clos_impl) (uai: apply_impl)
   (custom_funs: list (var * custom_impl))
   (Phi: fundefs): res Clight.program :=
   let al := assign_funs Phi prog_fun_base in

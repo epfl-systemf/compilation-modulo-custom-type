@@ -11,7 +11,7 @@ Module S := Calculus.
 Definition build_program_ex
   (fenv: var -> option (ident * nat)) (ft: positive)
   (uci: typename -> cname -> constr_impl) (uei: typename -> elim_impl)
-  (uti: thunk_impl) (uai: apply_impl)
+  (uti: clos_impl) (uai: apply_impl)
   (cf: list (var * custom_impl))
   (extra: list (ident * globdef Clight.fundef type))
   (main: ident) (Phi: fundefs): res Clight.program :=
@@ -101,10 +101,10 @@ Fixpoint exp_ind_strong (P: exp -> Prop)
   (HConstr: forall t c args, Forall (fun te => P (snd te)) args -> P (Constr t c args))
   (HElim: forall t e brs def, P e -> Forall (fun br => P (branch_body br)) brs -> P def ->
                          P (Elim t e brs def))
-  (HThunk: forall f args, Forall P args -> P (Thunk f args))
+  (HClos: forall f args, Forall P args -> P (Clos f args))
   (HApply: forall e args, P e -> Forall P args -> P (Apply e args))
   (e: exp) {struct e} : P e :=
-  let rec := exp_ind_strong P HVar HLet HCall HConstr HElim HThunk HApply in
+  let rec := exp_ind_strong P HVar HLet HCall HConstr HElim HClos HApply in
   let fix lst (l: list exp) : Forall P l :=
     match l with [] => Forall_nil P | x :: r => Forall_cons x (rec x) (lst r) end in
   let fix lstt (l: list (typename * exp)) : Forall (fun te => P (snd te)) l :=
@@ -117,7 +117,7 @@ Fixpoint exp_ind_strong (P: exp -> Prop)
   | Call f args => HCall f args (lst args)
   | Constr t c args => HConstr t c args (lstt args)
   | Elim t e0 brs def => HElim t e0 brs def (rec e0) (lstb brs) (rec def)
-  | Thunk f args => HThunk f args (lst args)
+  | Clos f args => HClos f args (lst args)
   | Apply e0 args => HApply e0 args (rec e0) (lst args)
   end.
 

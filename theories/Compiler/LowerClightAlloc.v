@@ -460,7 +460,7 @@ Section AllocBackend.
       vbackend (S.VConstr t c vs) = kalloc ->
       (inv_top W m (S.VConstr t c vs) x <-> arena_at W m (S.VConstr t c vs) x).
 
-  Hypothesis vbackend_thunk: forall f vs, vbackend (S.VThunk f vs) <> kalloc.
+  Hypothesis vbackend_clos: forall f vs, vbackend (S.VClos f vs) <> kalloc.
 
   Definition alloc_step (ab: block) (m m': mem) (n n': Z): Prop :=
     bump_at ab m n /\ bump_at ab m' n' /\ (1 <= n)%Z /\ (n <= n' <= arena_words)%Z /\
@@ -997,7 +997,7 @@ Section AllocBackend.
       split; [| split; [exact Hhit' | exact Hmiss']].
       intros W2 m2 Hw. apply (inv_top_alloc W2 m2 t c vs x Hvb).
       eapply arena_at_wlek; [exact Hin' | exact Hw].
-    - intros f vs x ws Hvb. exfalso. exact (vbackend_thunk f vs Hvb).
+    - intros f vs x ws Hvb. exfalso. exact (vbackend_clos f vs Hvb).
   Qed.
 
   Fixpoint eval_args (exs: list expr): mon (statement * list expr) :=
@@ -1012,9 +1012,8 @@ Section AllocBackend.
   Lemma eval_args_correct: forall exs xs g s qs g' le m,
       mon_ok (eval_args exs g) (s, qs) g' ->
       Forall2 (fun e x => typeof e = tvalp /\
-                 forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
-                                mem_incr m m2 ->
-                                eval_expr ge empty_env le2 m2 e x) exs xs ->
+                 forall le2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                             eval_expr ge empty_env le2 m e x) exs xs ->
       exists le',
         Clight2.exec_stmt ge empty_env le m s E0 le' m Out_normal /\
         LowerClightCorrect.le_incr (gen_next g) le le' /\
@@ -1036,19 +1035,17 @@ Section AllocBackend.
       set (le1 := PTree.set (gen_next g) x0 le) in *.
       assert (Hex1: Clight2.exec_stmt ge empty_env le m
                       (Sset (gen_next g) e) E0 le1 m Out_normal).
-      { apply exec_Sset. apply Hev;
-          [apply LowerClightCorrect.le_incr_refl | apply LowerClightCorrect.mem_incr_refl]. }
+      { apply exec_Sset. apply Hev, LowerClightCorrect.le_incr_refl. }
       assert (Hfr1: LowerClightCorrect.le_incr (gen_next g) le le1).
       { intros jj Hjj. unfold le1. rewrite PTree.gso; [reflexivity|].
         intro Hc. subst jj. exact (Plt_strict _ Hjj). }
       assert (HF1: Forall2 (fun e1 x1 => typeof e1 = tvalp /\
-                     forall le2 m2,
+                     forall le2,
                        LowerClightCorrect.le_incr (Pos.succ (gen_next g)) le1 le2 ->
-                       mem_incr m m2 ->
-                       eval_expr ge empty_env le2 m2 e1 x1) exs xs0).
+                       eval_expr ge empty_env le2 m e1 x1) exs xs0).
       { eapply Forall2_impl; [|exact HF0].
         intros e1 x1 [Hty1 Hev1]. split; [exact Hty1|].
-        intros le2 m2 Hle2 Hm2. apply Hev1; [|exact Hm2].
+        intros le2 Hle2. apply Hev1.
         intros jj Hjj. rewrite Hle2 by (unfold Plt in *; lia).
         apply Hfr1. exact Hjj. }
       destruct (IH xs0 _ s1 qs1 g2 le1 m Hrec HF1) as (le' & Hex' & Hfr' & HFq).
@@ -1231,7 +1228,7 @@ Section AllocBackend.
       split; [| split; [exact Hhit' | exact Hmiss']].
       intros W2 m2 Hw. apply (inv_top_alloc W2 m2 t c vs x Hvb).
       eapply arena_at_wlek; [exact Hin' | exact Hw].
-    - intros f vs x ws Hvb. exfalso. exact (vbackend_thunk f vs Hvb).
+    - intros f vs x ws Hvb. exfalso. exact (vbackend_clos f vs Hvb).
   Qed.
 
   Definition alloc_ok (t: S.typename) (c: S.cname) (vs: list S.value): Prop :=
@@ -1255,9 +1252,8 @@ Section AllocBackend.
       forall le (W: world) m vs xs,
         wfW W m ->
         Forall2 (fun e x => typeof e = tvalp /\
-                   forall le2 m2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
-                                  mem_incr m m2 ->
-                                  eval_expr ge empty_env le2 m2 e x) exs xs ->
+                   forall le2, LowerClightCorrect.le_incr (gen_next g) le le2 ->
+                               eval_expr ge empty_env le2 m e x) exs xs ->
         Forall2 (grel W m) vs xs ->
         vbackend (S.VConstr t c vs) = kalloc ->
         alloc_ok t c vs ->
