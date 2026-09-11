@@ -748,16 +748,19 @@ Proof.
   rewrite <- (to_Z_int_of_nat j Hj), <- (to_Z_int_of_nat k Hk), Heq. reflexivity.
 Qed.
 
-Lemma hr_find_match `{Pointer} (discr : Malfunction.t)
+(* The branch body is a parameter: the proof never looks at it, and a second
+   layer with a different branch shape reuses this unchanged. *)
+Lemma hr_find_match `{Pointer}
+    (F : list Ident.t -> Malfunction.t -> Malfunction.t)
     (brs : list (list Ident.t * Malfunction.t)) (m : nat)
     (nms : list Ident.t) (br : Malfunction.t) (k : nat)
     (fs : list SemanticsSpec.value) :
   nth_error brs m = Some (nms, br) ->
   (Z.of_nat (k + m) < Malfunction.Int63.wB)%Z ->
   find_match (Block (int_of_nat (k + m), fs))
-             (mapi_rec (fun i '(nms0, b) => ([Tag (int_of_nat i)], hr_br discr nms0 b))
+             (mapi_rec (fun i '(nms0, b) => ([Tag (int_of_nat i)], F nms0 b))
                        brs k)
-  = Some (hr_br discr nms br).
+  = Some (F nms br).
 Proof.
   revert m k. induction brs as [ | [nms0 b0] brs IH ]; intros m k Hnth Hwb.
   - destruct m; cbn in Hnth; discriminate.
@@ -848,7 +851,7 @@ Section hr_vr.
         unfold UEI, hr_uei. rewrite eqb_refl. unfold hr_elim.
         eapply eval_switch.
         * eapply hr_payload_eval; [ eapply Hdiscr | eexists; split; [ reflexivity | exact Hdr2 ] ].
-        * unfold mapi. eapply (hr_find_match discr brs 0 [] br 0); [ exact Hnth | ].
+        * unfold mapi. eapply (hr_find_match (hr_br discr) brs 0 [] br 0); [ exact Hnth | ].
           cbn. eapply Z.le_lt_trans; [ | exact hc_wb_1 ].
           apply (proj1 (Z.leb_le _ _)); reflexivity.
         * cbn in Hbr. exact Hbr.
@@ -872,7 +875,7 @@ Section hr_vr.
         unfold UEI, hr_uei. rewrite eqb_refl. unfold hr_elim.
         eapply eval_switch.
         * eapply hr_payload_eval; [ eapply Hdiscr | eexists; split; [ reflexivity | exact Hdr2 ] ].
-        * unfold mapi. eapply (hr_find_match discr brs 1 nms br 0); [ exact Hnth | ].
+        * unfold mapi. eapply (hr_find_match (hr_br discr) brs 1 nms br 0); [ exact Hnth | ].
           cbn. eapply Z.le_lt_trans; [ | exact hc_wb_1 ].
           apply (proj1 (Z.leb_le _ _)); reflexivity.
         * unfold hr_br. destruct nms as [ | nm nms ]; [ cbn in Hnms; discriminate | ].
@@ -919,8 +922,9 @@ Definition hr_node_at `{Heap} (W : world hr_backend) (h : heap) (p : pointer)
     (fs : list SemanticsSpec.value) : Prop :=
   W p = Some tt /\ deref h p [Block (tag, hr_int i :: fs)].
 
-Definition hr_wf_world `{Heap} (HF : HeapFacts) (mine : Kernames.inductive)
-    (K : nat) (hptr mptr nptr dptr : pointer)
+Definition hr_wf_world `{Heap} (HF : HeapFacts)
+    (K : nat) (hptr mptr nptr : pointer)
+    (Leaf : world hr_backend -> heap -> Prop)
     (W : world hr_backend) (h : heap) : Prop :=
   exists (nxt : nat) (flags memo nxtc : list SemanticsSpec.value),
     (* the three tables are distinct, present, sized, allocated, and unowned *)
@@ -933,9 +937,10 @@ Definition hr_wf_world `{Heap} (HF : HeapFacts) (mine : Kernames.inductive)
     /\ nth 0 nxtc (fail "") = hr_int nxt
     (* the counter stops at [K]: past that, nodes take the sentinel id *)
     /\ nxt <= K
-    (* [Done] is a pre-allocated owned node with id 0 *)
-    /\ dptr <> hptr /\ dptr <> mptr /\ dptr <> nptr
-    /\ hr_node_at W h dptr 0 (int_of_nat 0) []
+    (* whatever the layer keeps besides the memo: stage 2's pre-allocated
+       [Done] node, stage 3's leaf table.  Abstract, so that both layers share
+       this invariant and every lemma about it. *)
+    /\ Leaf W h
     (* ids name cells: this is the whole content of hash-cons correctness, and
        it is stated over *cells*, not over denotations, so that an allocation
        re-establishes it without having to invert [hr_denotes] at the new heap *)
@@ -945,15 +950,18 @@ Definition hr_wf_world `{Heap} (HF : HeapFacts) (mine : Kernames.inductive)
           tag = tag' /\ fs = fs')
     (* every id is either interned (below the frontier) or the sentinel *)
     /\ (forall p i tag fs, hr_node_at W h p i tag fs -> i < nxt \/ i = K)
-    (* memo soundness: a set flag means the slot holds the node for that key *)
+    (* Memo soundness, stated over *cells*: a set flag means the slot holds a
+       pair node whose two children are the cells with ids [i0] and [i1].  No
+       denotation relation appears here -- which is what lets a second layer,
+       with a different notion of denotation, reuse this invariant and every
+       lemma about it unchanged. *)
     /\ (forall key, key < K * K -> hr_slot flags key = hr_int 1 ->
-          exists v0 v1 i0 i1 p0 p1 t0 f0 t1 f1,
+          exists i0 i1 p0 p1 q j t0 f0 t1 f1,
                hr_node_at W h p0 i0 t0 f0 /\ hr_node_at W h p1 i1 t1 f1
             /\ i0 < K /\ i1 < K /\ key = i0 * K + i1
-            /\ hr_denotes mine W h (Vec (Array, p0)) v0
-            /\ hr_denotes mine W h (Vec (Array, p1)) v1
-            /\ hr_denotes mine W h (hr_slot memo key)
-                  (vConstruct mine 1 [v0; v1]))
+            /\ hr_slot memo key = Vec (Array, q)
+            /\ hr_node_at W h q j (int_of_nat 1)
+                 [Vec (Array, p0); Vec (Array, p1)])
     (* flags really are flags *)
     /\ (forall key, key < K * K ->
           hr_slot flags key = hr_int 0 \/ hr_slot flags key = hr_int 1)
@@ -961,6 +969,22 @@ Definition hr_wf_world `{Heap} (HF : HeapFacts) (mine : Kernames.inductive)
        readable (so a forward-transferred [deref] can be inverted) *)
     /\ (forall p, W p = Some tt -> hf_alloc h p)
     /\ (forall p, W p = Some tt -> exists ws, deref h p ws).
+
+(* Stage 2's layer data: the pre-allocated [Done] node. *)
+Definition hr_leaf `{Heap} (dptr hptr mptr nptr : pointer)
+    (W : world hr_backend) (h : heap) : Prop :=
+     dptr <> hptr /\ dptr <> mptr /\ dptr <> nptr
+  /\ hr_node_at W h dptr 0 (int_of_nat 0) [].
+
+
+
+(* What the [Pair] machinery needs of the global environment: the three memo
+   tables, and nothing layer-specific. *)
+Definition hr_tables_ok `{Heap} (hptr mptr nptr : pointer)
+    (globals : list (Ident.t * SemanticsSpec.value)) : Prop :=
+     In (hr_has,  Vec (Array, hptr)) globals
+  /\ In (hr_memo, Vec (Array, mptr)) globals
+  /\ In (hr_next, Vec (Array, nptr)) globals.
 
 Definition hr_globals_ok `{Heap} (hptr mptr nptr dptr : pointer)
     (globals : list (Ident.t * SemanticsSpec.value)) : Prop :=
@@ -1001,10 +1025,12 @@ Qed.
 
 (* [Done] is always available, so the nullary constructor needs no allocation. *)
 Lemma hr_wf_done `{Heap} (HF : HeapFacts) mine K hptr mptr nptr dptr W h :
-  hr_wf_world HF mine K hptr mptr nptr dptr W h ->
+  hr_wf_world HF K hptr mptr nptr (hr_leaf dptr hptr mptr nptr) W h ->
   hr_denotes mine W h (Vec (Array, dptr)) (vConstruct mine 0 []).
 Proof.
-  intros Hwf. destruct Hwf as (nxt & flags & memo & nxtc & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & Hc & _).
+  intros Hwf.
+  destruct Hwf as (nxt & flags & memo & nxtc & _ & _ & _ & _ & _ & _ & _ & _ & _
+                   & _ & _ & _ & _ & _ & _ & _ & _ & (_ & _ & _ & Hc) & _).
   destruct Hc as [Hown Hdr]. eapply hrd_done; [ exact Hown | exact Hdr ].
 Qed.
 
@@ -1069,17 +1095,37 @@ Proof.
      unfold hr_int; rewrite <- Hn0; exact Hdr).
 Qed.
 
+(* Two cells holding the same block denote the same values.  This is the step
+   that lets the memo be stated over cells: the slot names *a* pair node with
+   the right children, and this moves a denotation onto it. *)
+Lemma hr_denotes_same_cell `{Heap} (HF : HeapFacts) mine W h p q i tag fs v :
+  hr_node_at W h p i tag fs -> hr_node_at W h q i tag fs ->
+  hr_denotes mine W h (Vec (Array, p)) v ->
+  hr_denotes mine W h (Vec (Array, q)) v.
+Proof.
+  intros [Hop Hdp] [Hoq Hdq] Hd.
+  destruct (hr_denotes_cases _ _ _ _ _ Hd)
+    as [ (k & -> & Ho & Hdr) | (k & z0 & z1 & w0 & w1 & -> & Ho & Hdr & Hq0 & Hq1) ].
+  - pose proof (hf_deref_det _ _ _ _ Hdr Hdp) as Heq.
+    injection Heq as Ht Hk Hfs.
+    rewrite <- Ht, <- Hfs in Hdq. unfold hr_int in Hdq. rewrite <- Hk in Hdq.
+    eapply hrd_done; [ exact Hoq | exact Hdq ].
+  - pose proof (hf_deref_det _ _ _ _ Hdr Hdp) as Heq.
+    injection Heq as Ht Hk Hfs.
+    rewrite <- Ht, <- Hfs in Hdq. unfold hr_int in Hdq. rewrite <- Hk in Hdq.
+    eapply hrd_pair; [ exact Hoq | exact Hdq | exact Hq0 | exact Hq1 ].
+Qed.
+
 (* An id below [K] determines the value.  This is what makes a memo hit sound:
    the invariant says the id pins the *cell*, and a cell pins its value. *)
-Lemma hr_same_id `{Heap} (HF : HeapFacts) mine K hptr mptr nptr dptr W h :
-  hr_wf_world HF mine K hptr mptr nptr dptr W h ->
+Lemma hr_same_id `{Heap} (HF : HeapFacts) mine K hptr mptr nptr Leaf W h :
+  hr_wf_world HF K hptr mptr nptr Leaf W h ->
   forall x x' v v' i, i < K ->
     hr_denotes mine W h x v -> hr_denotes mine W h x' v' ->
     hr_node_id h x i -> hr_node_id h x' i -> v = v'.
 Proof.
   intros Hwf.
-  destruct Hwf as (nxt & flags & memo & nxtc & _ & _ & _ & _ & _ & _ & _ & _ & _
-                   & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & Hdet & _).
+  destruct Hwf as (nxt & flags & memo & nxtc & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & Hdet & _).
   intros x x' v v' i HiK Hd Hd' Hi Hi'.
   pose proof (hr_denotes_cell HF mine W h) as Hcell.
   destruct (Hcell _ _ _ Hd Hi) as (p & tag & fs & -> & Hcp).
@@ -1107,6 +1153,7 @@ Section hr_correct.
   Variable mine : Kernames.inductive.
   Variable K : nat.
   Variable hptr mptr nptr dptr : pointer.
+  Variable Leaf : world hr_backend -> heap -> Prop.
   Variable Sigma : EAst.global_declarations.
   Variable num_args : list nat.
   Variable inner_uci : Kernames.inductive -> list nat -> nat -> constr_impl.
@@ -1125,7 +1172,8 @@ Section hr_correct.
   Local Notation UPI := (hr_upi mine inner_upi).
   Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
   Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv).
-  Local Notation WF := (hr_wf_world HF mine K hptr mptr nptr dptr).
+  Local Notation WF :=
+    (hr_wf_world HF K hptr mptr nptr (hr_leaf dptr hptr mptr nptr)).
 
   Lemma hr_backend_dec : forall k1 k2 : hr_backend, {k1 = k2} + {k1 <> k2}.
   Proof. intros [] []. now left. Qed.
@@ -1298,6 +1346,25 @@ Proof.
   unfold hr_own. destruct (hf_ptr_dec q p) as [-> | Hne]; [ now left | now right ].
 Qed.
 
+(* It survives an allocation: the [Done] cell is owned, hence not the fresh
+   pointer, and it is none of the three memo tables. *)
+Lemma hr_leaf_step `{Heap} (HF : HeapFacts) dptr hptr mptr nptr :
+  forall (W : world hr_backend) (h h' : heap) (c : pointer),
+    W c = None -> ~ hf_alloc h c ->
+    W hptr = None -> W mptr = None -> W nptr = None ->
+    (forall q, hf_alloc h q -> hf_alloc h' q) ->
+    (forall p ws, p <> c -> p <> hptr -> p <> mptr -> p <> nptr ->
+       deref h p ws -> deref h' p ws) ->
+    hr_leaf dptr hptr mptr nptr W h ->
+    hr_leaf dptr hptr mptr nptr (hr_own HF W c) h'.
+Proof.
+  intros W h h' c Hc Hnew Hoh Hom Hon Halloc Hkeep (H1 & H2 & H3 & Ho & Hd).
+  assert (Hdc : dptr <> c) by (intros ->; congruence).
+  repeat split; try assumption.
+  - rewrite hr_own_other by exact Hdc. exact Ho.
+  - apply Hkeep; assumption.
+Qed.
+
 (** ** Re-establishing the invariant after an allocation
 
     The two table conjuncts are passed through -- they are what the two callers
@@ -1311,15 +1378,15 @@ Qed.
 Section hr_step.
   Context `{Heap}.
   Context (HF : HeapFacts).
-  Variable mine : Kernames.inductive.
   Variable K : nat.
   Variable hptr mptr nptr dptr : pointer.
+  Variable Leaf : world hr_backend -> heap -> Prop.
 
-  Local Notation WF := (hr_wf_world HF mine K hptr mptr nptr dptr).
+  Local Notation WF := (hr_wf_world HF K hptr mptr nptr Leaf).
   Local Notation OWN W cptr := (hr_own HF W cptr).
 
   Lemma hr_wf_step (W : world hr_backend) (h hE : heap) (cptr : pointer)
-      (nid nxt' tag : nat) (y0 y1 : SemanticsSpec.value)
+      (nid nxt' tag : nat) (nfs : list SemanticsSpec.value)
       (flags' memo' : list SemanticsSpec.value) :
     WF W h ->
     (* the frontier moves forward but never past [K] *)
@@ -1331,26 +1398,27 @@ Section hr_step.
     hf_alloc hE cptr ->
     (forall q, hf_alloc h q -> hf_alloc hE q) ->
     (forall p ws, W p = Some tt -> deref h p ws -> deref hE p ws) ->
-    deref hE cptr [Block (int_of_nat tag, [hr_int nid; y0; y1])] ->
+    deref hE cptr [Block (int_of_nat tag, hr_int nid :: nfs)] ->
     deref hE hptr flags' -> List.length flags' = K * K ->
     deref hE mptr memo'  -> List.length memo'  = K * K ->
     deref hE nptr [hr_int nxt'] ->
     (forall key, key < K * K -> hr_slot flags' key = hr_int 1 ->
-       exists v0 v1 i0 i1 p0 p1 t0 f0 t1 f1,
+       exists i0 i1 p0 p1 q j t0 f0 t1 f1,
             hr_node_at (OWN W cptr) hE p0 i0 t0 f0
          /\ hr_node_at (OWN W cptr) hE p1 i1 t1 f1
          /\ i0 < K /\ i1 < K /\ key = i0 * K + i1
-         /\ hr_denotes mine (OWN W cptr) hE (Vec (Array, p0)) v0
-         /\ hr_denotes mine (OWN W cptr) hE (Vec (Array, p1)) v1
-         /\ hr_denotes mine (OWN W cptr) hE (hr_slot memo' key)
-              (vConstruct mine 1 [v0; v1])) ->
+         /\ hr_slot memo' key = Vec (Array, q)
+         /\ hr_node_at (OWN W cptr) hE q j (int_of_nat 1)
+              [Vec (Array, p0); Vec (Array, p1)]) ->
     (forall key, key < K * K ->
        hr_slot flags' key = hr_int 0 \/ hr_slot flags' key = hr_int 1) ->
+    (* the layer's own data, re-established by the caller *)
+    Leaf (OWN W cptr) hE ->
     WF (OWN W cptr) hE.
   Proof.
     intros Hwf Hfront HnxK' Hnid Hfree Hch Hcm Hcn Hacpt Halloc Hfwd Hdc
-           Hdh' Llh' Hdm' Llm' Hdn' Hmemo' Hflg'.
-    destruct Hwf as (nxt & flags & memo & nxtc & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh & Llh & Hdm & Llm & Hdn & Lln & Hn0 & HnxK & Hdh2 & Hdm2 & Hdn2 & Hdon & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
+           Hdh' Llh' Hdm' Llm' Hdn' Hmemo' Hflg' HLeafE.
+    destruct Hwf as (nxt & flags & memo & nxtc & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh & Llh & Hdm & Llm & Hdn & Lln & Hn0 & HnxK & HLeaf & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
     (* the frontier the invariant knows is the one the caller bounded *)
     assert (Hnxtc : nxtc = [hr_int nxt]).
     { destruct nxtc as [ | a [ | b l ] ]; cbn in Lln; try discriminate.
@@ -1391,13 +1459,7 @@ Section hr_step.
     - reflexivity.
     - reflexivity.
     - exact HnxK'.
-    - exact Hdh2.
-    - exact Hdm2.
-    - exact Hdn2.
-    - destruct Hdon as [Hodon _].
-      assert (dptr <> cptr) by (intros ->; congruence).
-      rewrite hr_own_other by assumption. exact Hodon.
-    - destruct Hdon as [Hodon Hddon]. now apply Hfwd.
+    - exact HLeafE.
     - (* ids below [K] still determine cells *)
       intros p q i tag0 fs tag0' fs' HiK Hcp Hcq.
       destruct Hcp as [Hop Hdp]. destruct Hcq as [Hoq Hdq].
@@ -1469,29 +1531,39 @@ Proof. intros [Hx Hp] [Ho Hd]. split; [ now apply Hx | now apply Hp ]. Qed.
 Section hr_plain_world.
   Context `{Heap}.
   Context (HF : HeapFacts).
-  Variable mine : Kernames.inductive.
   Variable K : nat.
   Variable hptr mptr nptr dptr : pointer.
+  Variable Leaf : world hr_backend -> heap -> Prop.
 
-  Local Notation WF := (hr_wf_world HF mine K hptr mptr nptr dptr).
+  Local Notation WF := (hr_wf_world HF K hptr mptr nptr Leaf).
+
+  (* The layer's own data survives an allocation that writes only the fresh
+     cell and the three memo tables.  Stage 2's [Done] node and stage 3's leaf
+     table both satisfy this. *)
+  Hypothesis Leaf_step :
+    forall (W : world hr_backend) (h h' : heap) (c : pointer),
+      W c = None -> ~ hf_alloc h c ->
+      W hptr = None -> W mptr = None -> W nptr = None ->
+      (forall q, hf_alloc h q -> hf_alloc h' q) ->
+      (forall p ws, p <> c -> p <> hptr -> p <> mptr -> p <> nptr ->
+         deref h p ws -> deref h' p ws) ->
+      Leaf W h -> Leaf (hr_own HF W c) h'.
 
   Hypothesis Hroom : forall h : heapGen SemanticsSpec.value, hf_room h.
 
   Lemma hr_plain_world (Wn : world hr_backend) (hn : heap)
-      (y0 y1 : SemanticsSpec.value) (v0 v1 : EWcbvEvalNamed.value) :
+      (y0 y1 : SemanticsSpec.value) :
     WF Wn hn ->
-    hr_denotes mine Wn hn y0 v0 -> hr_denotes mine Wn hn y1 v1 ->
     exists cptr hA hB,
       fresh hn cptr hA /\
       update hA cptr [Block (int_of_nat 1, [hr_int K; y0; y1])] hB /\
       wlek tt Wn hn (hr_own HF Wn cptr) hB /\
       WF (hr_own HF Wn cptr) hB /\
-      hr_denotes mine (hr_own HF Wn cptr) hB (Vec (Array, cptr))
-        (vConstruct mine 1 [v0; v1]).
+      hr_node_at (hr_own HF Wn cptr) hB cptr K (int_of_nat 1) [y0; y1].
   Proof.
-    intros Hwf Hd0 Hd1.
+    intros Hwf.
     pose proof Hwf as Hwf0.
-    destruct Hwf as (nxt & flags & memo & nxtc & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh & Llh & Hdm & Llm & Hdn & Lln & Hn0 & HnxK & Hdh2 & Hdm2 & Hdn2 & Hdon & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
+    destruct Hwf as (nxt & flags & memo & nxtc & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh & Llh & Hdm & Llm & Hdn & Lln & Hn0 & HnxK & HLeaf & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
     destruct (hf_fresh_exists hn (Hroom hn)) as (cptr & hA & Hfr).
     destruct (hf_update_exists hA cptr
                 [Block (int_of_nat 1, [hr_int K; y0; y1])]) as (hB & HuB).
@@ -1519,8 +1591,8 @@ Section hr_plain_world.
     exists cptr, hA, hB.
     split; [ exact Hfr | split; [ exact HuB | split; [ exact Hwlek | split ] ] ].
     - (* the invariant, with the sentinel id and an unmoved frontier *)
-      eapply (hr_wf_step HF mine K hptr mptr nptr dptr Wn hn hB cptr K nxt 1
-                y0 y1 flags memo).
+      eapply (hr_wf_step HF K hptr mptr nptr Leaf Wn hn hB cptr K nxt 1
+                [y0; y1] flags memo).
       + exact Hwf0.
       + intros nxt0 Hd.
         destruct nxtc as [ | a [ | b l ] ]; cbn in Lln; try discriminate.
@@ -1544,24 +1616,23 @@ Section hr_plain_world.
       + exact Llm.
       + destruct nxtc as [ | a [ | b l ] ]; cbn in Lln; try discriminate.
         cbn in Hn0. rewrite <- Hn0. apply Htbl; [ congruence | exact Hdn ].
-      + (* the memo still holds what it held *)
+      + (* the memo still holds what it held; all of it is cell-level now *)
         intros key Hkey Hset.
         destruct (Hmemo key Hkey Hset)
-          as (w0 & w1 & j0 & j1 & p0 & p1 & t0 & f0 & t1 & f1 &
-              Hc0 & Hc1 & Hj0 & Hj1 & Hk & Hden0 & Hden1 & Hdenp).
-        exists w0, w1, j0, j1, p0, p1, t0, f0, t1, f1.
+          as (j0 & j1 & p0 & p1 & q & j & t0 & f0 & t1 & f1 &
+              Hc0 & Hc1 & Hj0 & Hj1 & Hk & Hslot & Hcq).
+        exists j0, j1, p0, p1, q, j, t0, f0, t1, f1.
         split; [ eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hc0 ] | ].
         split; [ eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hc1 ] | ].
         split; [ exact Hj0 | ]. split; [ exact Hj1 | ]. split; [ exact Hk | ].
-        split; [ eapply hr_denotes_wlek; [ exact Hwlek | exact Hden0 ] | ].
-        split; [ eapply hr_denotes_wlek; [ exact Hwlek | exact Hden1 ] | ].
-        eapply hr_denotes_wlek; [ exact Hwlek | exact Hdenp ].
+        split; [ exact Hslot | ].
+        eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hcq ].
       + exact Hflg.
-    - eapply hrd_pair.
-      + apply hr_own_here.
-      + eapply hf_update_same; exact HuB.
-      + eapply hr_denotes_wlek; [ exact Hwlek | exact Hd0 ].
-      + eapply hr_denotes_wlek; [ exact Hwlek | exact Hd1 ].
+      + eapply Leaf_step;
+          [ exact Hfree | exact Hnew | exact Hhn | exact Hmn | exact Hnn
+          | exact Halloc | | exact HLeaf ].
+        intros p ws H1 _ _ _ Hd. now apply Htbl.
+    - split; [ apply hr_own_here | eapply hf_update_same; exact HuB ].
   Qed.
 End hr_plain_world.
 
@@ -1574,37 +1645,49 @@ End hr_plain_world.
 Section hr_intern_world.
   Context `{Heap}.
   Context (HF : HeapFacts).
-  Variable mine : Kernames.inductive.
   Variable K : nat.
   Variable hptr mptr nptr dptr : pointer.
+  Variable Leaf : world hr_backend -> heap -> Prop.
 
-  Local Notation WF := (hr_wf_world HF mine K hptr mptr nptr dptr).
+  Local Notation WF := (hr_wf_world HF K hptr mptr nptr Leaf).
+
+  (* The layer's own data survives an allocation that writes only the fresh
+     cell and the three memo tables.  Stage 2's [Done] node and stage 3's leaf
+     table both satisfy this. *)
+  Hypothesis Leaf_step :
+    forall (W : world hr_backend) (h h' : heap) (c : pointer),
+      W c = None -> ~ hf_alloc h c ->
+      W hptr = None -> W mptr = None -> W nptr = None ->
+      (forall q, hf_alloc h q -> hf_alloc h' q) ->
+      (forall p ws, p <> c -> p <> hptr -> p <> mptr -> p <> nptr ->
+         deref h p ws -> deref h' p ws) ->
+      Leaf W h -> Leaf (hr_own HF W c) h'.
 
   Lemma hr_intern_world (Wn : world hr_backend) (hn : heap)
-      (y0 y1 : SemanticsSpec.value) (v0 v1 : EWcbvEvalNamed.value)
-      (i0 i1 nid : nat) (flags memo nxtc : list SemanticsSpec.value)
+      (p0 p1 : pointer) (i0 i1 nid : nat)
+      (t0 t1 : Malfunction.Int63.int) (f0 f1 : list SemanticsSpec.value)
+      (flags memo nxtc : list SemanticsSpec.value)
       (cptr : pointer) (hA hB hC hD hE : heap) :
     WF Wn hn ->
-    hr_denotes mine Wn hn y0 v0 -> hr_denotes mine Wn hn y1 v1 ->
-    hr_node_id hn y0 i0 -> hr_node_id hn y1 i1 ->
+    hr_node_at Wn hn p0 i0 t0 f0 -> hr_node_at Wn hn p1 i1 t1 f1 ->
     i0 < K -> i1 < K -> nid < K ->
     deref hn hptr flags -> deref hn mptr memo -> deref hn nptr nxtc ->
     nth 0 nxtc (fail "") = hr_int nid ->
     fresh hn cptr hA ->
-    update hA cptr [Block (int_of_nat 1, [hr_int nid; y0; y1])] hB ->
+    update hA cptr
+      [Block (int_of_nat 1, [hr_int nid; Vec (Array, p0); Vec (Array, p1)])] hB ->
     update hB mptr (List.set memo (i0 * K + i1) (Vec (Array, cptr))) hC ->
     update hC hptr (List.set flags (i0 * K + i1) (hr_int 1)) hD ->
     update hD nptr (List.set nxtc 0 (hr_int (nid + 1))) hE ->
-    wlek tt Wn hn (hr_own HF Wn cptr) hE /\
-    WF (hr_own HF Wn cptr) hE /\
-    hr_denotes mine (hr_own HF Wn cptr) hE (Vec (Array, cptr))
-      (vConstruct mine 1 [v0; v1]).
+    wlek tt Wn hn (hr_own HF Wn cptr) hE
+    /\ WF (hr_own HF Wn cptr) hE
+    /\ hr_node_at (hr_own HF Wn cptr) hE cptr nid (int_of_nat 1)
+         [Vec (Array, p0); Vec (Array, p1)].
   Proof.
-    intros Hwf Hd0 Hd1 Hi0 Hi1 Hi0K Hi1K HnidK Hdh Hdm Hdn Hnxt
+    intros Hwf Hc0 Hc1 Hi0K Hi1K HnidK Hdh Hdm Hdn Hnxt
            Hfr HuA HuB HuC HuD.
     pose proof Hwf as Hwf0.
-    destruct Hwf as (nxt & flags0 & memo0 & nxtc0 & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh0 & Llh & Hdm0 & Llm & Hdn0 & Lln & Hn0 & HnxK & Hdh2 & Hdm2 & Hdn2 & Hdon & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
-    (* the tables named by the caller are the ones the invariant knows *)
+    destruct Hwf as (nxt & flags0 & memo0 & nxtc0 & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh0 & Llh & Hdm0 & Llm & Hdn0 & Lln & Hn0 & HnxK & HLeaf & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
     pose proof (hf_deref_det _ _ _ _ Hdh0 Hdh) as ->.
     pose proof (hf_deref_det _ _ _ _ Hdm0 Hdm) as ->.
     pose proof (hf_deref_det _ _ _ _ Hdn0 Hdn) as ->.
@@ -1613,7 +1696,7 @@ Section hr_intern_world.
       injection Hnxt as Hz. now apply Nat2Z.inj. }
     subst nxt.
     set (key := i0 * K + i1).
-    assert (HkeyKK : key < K * K) by (unfold key; nia).
+    assert (HkeyKK : key < K * K) by (unfold key; clear - Hi0K Hi1K; nia).
     pose proof (hf_fresh_new _ _ _ Hfr) as Hnew.
     assert (Hfree : Wn cptr = None).
     { destruct (Wn cptr) as [ [] | ] eqn:E; [ | reflexivity ].
@@ -1621,7 +1704,6 @@ Section hr_intern_world.
     assert (Hch : cptr <> hptr) by (intros ->; exact (Hnew Hah)).
     assert (Hcm : cptr <> mptr) by (intros ->; exact (Hnew Ham)).
     assert (Hcn : cptr <> nptr) by (intros ->; exact (Hnew Han)).
-    (* a cell that is none of the four written ones reads the same *)
     assert (Hkeep : forall p ws, p <> cptr -> p <> mptr -> p <> hptr -> p <> nptr ->
                       deref hn p ws -> deref hE p ws).
     { intros p ws H1 H2 H3 H4 Hdp.
@@ -1641,7 +1723,6 @@ Section hr_intern_world.
       eapply hf_fresh_alloc; eauto. }
     assert (Hwlek : wlek tt Wn hn (hr_own HF Wn cptr) hE).
     { split; [ now apply hr_own_wext | exact Hfwd ]. }
-    (* the written tables, read back *)
     assert (HdhE : deref hE hptr (List.set flags key (hr_int 1))).
     { eapply hf_update_other; [ exact HuD | congruence | ].
       eapply hf_update_same; exact HuC. }
@@ -1654,36 +1735,27 @@ Section hr_intern_world.
     assert (Hnxtc1 : List.set nxtc 0 (hr_int (nid + 1)) = [hr_int (nid + 1)]).
     { destruct nxtc as [ | a [ | b l ] ]; cbn in Lln; try discriminate. reflexivity. }
     rewrite Hnxtc1 in HdnE.
-    (* the children, as cells *)
-    destruct (hr_denotes_cell HF mine Wn hn _ _ _ Hd0 Hi0) as (p0 & t0 & f0 & -> & Hc0).
-    destruct (hr_denotes_cell HF mine Wn hn _ _ _ Hd1 Hi1) as (p1 & t1 & f1 & -> & Hc1).
-    assert (HdcE : deref hE cptr
-                     [Block (int_of_nat 1, [hr_int nid;
-                                            Vec (Array, p0); Vec (Array, p1)])]).
-    { eapply hf_update_other; [ exact HuD | congruence | ].
+    assert (Hcnew : hr_node_at (hr_own HF Wn cptr) hE cptr nid (int_of_nat 1)
+                      [Vec (Array, p0); Vec (Array, p1)]).
+    { split; [ apply hr_own_here | ].
+      eapply hf_update_other; [ exact HuD | congruence | ].
       eapply hf_update_other; [ exact HuC | congruence | ].
       eapply hf_update_other; [ exact HuB | congruence | ].
       eapply hf_update_same; exact HuA. }
-    assert (Hdnew : hr_denotes mine (hr_own HF Wn cptr) hE (Vec (Array, cptr))
-                      (vConstruct mine 1 [v0; v1])).
-    { eapply hrd_pair;
-        [ apply hr_own_here | exact HdcE
-        | eapply hr_denotes_wlek; [ exact Hwlek | exact Hd0 ]
-        | eapply hr_denotes_wlek; [ exact Hwlek | exact Hd1 ] ]. }
-    split; [ exact Hwlek | split; [ | exact Hdnew ] ].
-    eapply (hr_wf_step HF mine K hptr mptr nptr dptr Wn hn hE cptr nid (nid + 1) 1
-              (Vec (Array, p0)) (Vec (Array, p1))
+    split; [ exact Hwlek | split; [ | exact Hcnew ] ].
+    eapply (hr_wf_step HF K hptr mptr nptr Leaf Wn hn hE cptr nid (nid + 1) 1
+              [Vec (Array, p0); Vec (Array, p1)]
               (List.set flags key (hr_int 1))
               (List.set memo key (Vec (Array, cptr)))).
     - exact Hwf0.
     - intros nxt0 Hd.
-      pose proof (hf_deref_det _ _ _ _ Hdn Hd) as Heq.
       destruct nxtc as [ | a [ | b l ] ]; cbn in Lln; try discriminate.
+      pose proof (hf_deref_det _ _ _ _ Hdn Hd) as Heq.
       injection Heq as Ha. cbn in Hn0. rewrite Hn0 in Ha.
       unfold hr_int in Ha. injection Ha as Hz. apply Nat2Z.inj in Hz.
-      subst nxt0. split; [ lia | intros _; lia ].
-    - lia.
-    - left; lia.
+      subst nxt0. split; [ clear - HnidK; lia | intros _; clear - HnidK; lia ].
+    - clear - HnidK; lia.
+    - left; clear - HnidK; lia.
     - exact Hfree.
     - exact Hch.
     - exact Hcm.
@@ -1694,7 +1766,7 @@ Section hr_intern_world.
       eapply hf_update_alloc; exact HuA.
     - exact Halloc.
     - exact Hfwd.
-    - exact HdcE.
+    - exact (proj2 Hcnew).
     - exact HdhE.
     - rewrite List.length_set. exact Llh.
     - exact HdmE.
@@ -1703,33 +1775,38 @@ Section hr_intern_world.
     - (* the memo, slot by slot *)
       intros key' Hkey' Hset.
       destruct (Nat.eq_dec key' key) as [-> | Hne].
-      + exists v0, v1, i0, i1, p0, p1, t0, f0, t1, f1.
+      + exists i0, i1, p0, p1, cptr, nid, t0, f0, t1, f1.
         split; [ eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hc0 ] | ].
         split; [ eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hc1 ] | ].
         split; [ exact Hi0K | ]. split; [ exact Hi1K | ].
         split; [ reflexivity | ].
-        split; [ eapply hr_denotes_wlek; [ exact Hwlek | exact Hd0 ] | ].
-        split; [ eapply hr_denotes_wlek; [ exact Hwlek | exact Hd1 ] | ].
-        unfold hr_slot. rewrite List.nth_set_same by (rewrite Llm; exact HkeyKK).
-        exact Hdnew.
+        split; [ unfold hr_slot;
+                 rewrite List.nth_set_same by (rewrite Llm; exact HkeyKK);
+                 reflexivity | ].
+        exact Hcnew.
       + unfold hr_slot in Hset.
         rewrite List.nth_set_other in Hset by (now apply not_eq_sym).
         destruct (Hmemo key' Hkey' Hset)
-          as (w0 & w1 & j0 & j1 & q0 & q1 & u0 & g0 & u1 & g1 &
-              Hq0 & Hq1 & Hj0 & Hj1 & Hk & Hden0 & Hden1 & Hdenp).
-        exists w0, w1, j0, j1, q0, q1, u0, g0, u1, g1.
+          as (j0 & j1 & q0 & q1 & q & j & u0 & g0 & u1 & g1 &
+              Hq0 & Hq1 & Hj0 & Hj1 & Hk & Hslot & Hcq).
+        exists j0, j1, q0, q1, q, j, u0, g0, u1, g1.
         split; [ eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hq0 ] | ].
         split; [ eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hq1 ] | ].
         split; [ exact Hj0 | ]. split; [ exact Hj1 | ]. split; [ exact Hk | ].
-        split; [ eapply hr_denotes_wlek; [ exact Hwlek | exact Hden0 ] | ].
-        split; [ eapply hr_denotes_wlek; [ exact Hwlek | exact Hden1 ] | ].
-        unfold hr_slot. rewrite List.nth_set_other by (now apply not_eq_sym).
-        eapply hr_denotes_wlek; [ exact Hwlek | exact Hdenp ].
+        split; [ unfold hr_slot;
+                 rewrite List.nth_set_other by (now apply not_eq_sym);
+                 exact Hslot | ].
+        eapply hr_node_at_mono; [ exact HF | exact Hwlek | exact Hcq ].
     - intros key' Hkey'.
       destruct (Nat.eq_dec key' key) as [-> | Hne].
-      + right. unfold hr_slot. now rewrite List.nth_set_same by (rewrite Llh; exact HkeyKK).
+      + right. unfold hr_slot.
+        now rewrite List.nth_set_same by (rewrite Llh; exact HkeyKK).
       + unfold hr_slot. rewrite List.nth_set_other by (now apply not_eq_sym).
         exact (Hflg key' Hkey').
+    - eapply Leaf_step;
+        [ exact Hfree | exact Hnew | exact Hhn | exact Hmn | exact Hnn
+        | exact Halloc | | exact HLeaf ].
+      intros p ws H1 H2 H3 H4 Hd. apply Hkeep; assumption.
   Qed.
 End hr_intern_world.
 
@@ -1759,15 +1836,24 @@ Section hr_pair_build.
   Variable mine : Kernames.inductive.
   Variable K : nat.
   Variable hptr mptr nptr dptr : pointer.
+  Variable Leaf : world hr_backend -> heap -> Prop.
+  Hypothesis Leaf_step :
+    forall (W : world hr_backend) (h h' : heap) (c : pointer),
+      W c = None -> ~ hf_alloc h c ->
+      W hptr = None -> W mptr = None -> W nptr = None ->
+      (forall q, hf_alloc h q -> hf_alloc h' q) ->
+      (forall p ws, p <> c -> p <> hptr -> p <> mptr -> p <> nptr ->
+         deref h p ws -> deref h' p ws) ->
+      Leaf W h -> Leaf (hr_own HF W c) h'.
   Variable globals : list (Ident.t * SemanticsSpec.value).
 
-  Hypothesis Hgo : hr_globals_ok hptr mptr nptr dptr globals.
+  Hypothesis Hgo : hr_tables_ok hptr mptr nptr globals.
   Hypothesis Hroom : forall h : heapGen SemanticsSpec.value, hf_room h.
   Hypothesis HKwb : (Z.of_nat K < Malfunction.Int63.wB)%Z.
   Hypothesis HKK : (Z.of_nat (K * K) < 2 ^ 62)%Z.
   Hypothesis Hml : (3 < int_to_nat PArray.max_length)%nat.
 
-  Local Notation WF := (hr_wf_world HF mine K hptr mptr nptr dptr).
+  Local Notation WF := (hr_wf_world HF K hptr mptr nptr Leaf).
 
   Lemma hr_pair_build (locals : Malfunction.Ident.Map.t)
       (Wn : world hr_backend) (hn : heap)
@@ -1782,7 +1868,7 @@ Section hr_pair_build.
       hr_denotes mine W' h' x (vConstruct mine 1 [v0; v1]).
   Proof.
     intros Hwf Hd0 Hd1 He0 He1.
-    destruct Hgo as (Hgh & Hgm & Hgn & Hgd).
+    destruct Hgo as (Hgh & Hgm & Hgn).
     assert (Hml3 : (3 <= int_to_nat PArray.max_length)%nat)
       by (apply Nat.lt_le_incl; exact Hml).
     assert (Hx0 : SemanticsSpec.eval globals locals hn (Mvar hr_x0) hn y0)
@@ -1791,22 +1877,30 @@ Section hr_pair_build.
       by (eapply eval_Mvar; symmetry; exact He1).
     destruct (hr_denotes_node_id _ _ _ _ _ Hml3 Hd0) as [i0 Hi0].
     destruct (hr_denotes_node_id _ _ _ _ _ Hml3 Hd1) as [i1 Hi1].
-    (* the un-memoised fallback and its witnesses, used by three of four paths *)
-    destruct (hr_plain_world HF mine K hptr mptr nptr dptr Hroom Wn hn y0 y1 v0 v1
-                Hwf Hd0 Hd1)
-      as (cp & hAp & hBp & Hfrp & HuAp & Hwlekp & Hwfp & Hdenp).
+    (* the children, as cells *)
+    destruct (hr_denotes_cell HF mine Wn hn _ _ _ Hd0 Hi0)
+      as (r0 & u0 & g0 & Hy0 & Hcr0).
+    destruct (hr_denotes_cell HF mine Wn hn _ _ _ Hd1 Hi1)
+      as (r1 & u1 & g1 & Hy1 & Hcr1).
+    (* the un-memoised fallback, used by three of four paths *)
+    destruct (hr_plain_world HF K hptr mptr nptr Leaf Leaf_step Hroom Wn hn y0 y1 Hwf)
+      as (cp & hAp & hBp & Hfrp & HuAp & Hwlekp & Hwfp & Hcellp).
     assert (Hevp : SemanticsSpec.eval globals locals hn (hr_alloc_plain K 1) hBp
                      (Vec (Array, cp)))
       by (eapply hr_plain_eval with (x0 := y0) (x1 := y1) (tag := 1);
           [ exact Hx0 | exact Hx1 | exact HKwb | exact hc_wb_1
           | exact Hml | exact Hfrp | exact HuAp ]).
+    assert (Hdenp : hr_denotes mine (hr_own HF Wn cp) hBp (Vec (Array, cp))
+                      (vConstruct mine 1 [v0; v1])).
+    { eapply hrd_pair;
+        [ exact (proj1 Hcellp) | exact (proj2 Hcellp)
+        | eapply hr_denotes_wlek; [ exact Hwlekp | exact Hd0 ]
+        | eapply hr_denotes_wlek; [ exact Hwlekp | exact Hd1 ] ]. }
     destruct (Nat.ltb_spec i0 K) as [Hi0K | Hi0K];
       [ destruct (Nat.ltb_spec i1 K) as [Hi1K | Hi1K] | ].
     - (* both ids in range: consult the memo *)
       pose proof Hwf as Hwf0.
-      destruct Hwf as (nfr & flags & memo & nxtc & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh & Llh & Hdm & Llm & Hdn & Lln & Hn0 & HnxK & Hdh2 & Hdm2 & Hdn2 & Hdon & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
-      (* [lia]/[nia] must never see [wB] or [max_length]: clear the context
-         down to what the arithmetic actually needs (CLAUDE.md). *)
+      destruct Hwf as (nfr & flags & memo & nxtc & Hhn & Hmn & Hnn & Hhm & Hhp & Hmp & Hah & Ham & Han & Hdh & Llh & Hdm & Llm & Hdn & Lln & Hn0 & HnxK & HLeaf & Hdet & Hlt & Hmemo & Hflg & Hoal & Hder).
       assert (HkeyKK : i0 * K + i1 < K * K) by (clear - Hi0K Hi1K; nia).
       assert (HbM : (Z.of_nat (i0 * K) < 2 ^ 62)%Z)
         by (eapply Z.le_lt_trans; [ | exact HKK ];
@@ -1821,36 +1915,42 @@ Section hr_pair_build.
       assert (Hltn : 0 < List.length nxtc)
         by (rewrite Lln; repeat constructor).
       destruct (Hflg _ HkeyKK) as [Hmiss | Hhit].
-      + (* empty slot *)
-        destruct (Nat.ltb_spec nfr K) as [HnfrK | HnfrK].
+      + destruct (Nat.ltb_spec nfr K) as [HnfrK | HnfrK].
         * (* room left: intern *)
           assert (Hnfr1 : (Z.of_nat (nfr + 1) < 2 ^ 62)%Z)
             by (eapply Z.le_lt_trans; [ | exact HKK ];
                 apply (proj1 (Nat2Z.inj_le _ _)); clear - HnfrK HkeyKK; nia).
           destruct (hf_fresh_exists hn (Hroom hn)) as (cptr & hA & Hfr).
           destruct (hf_update_exists hA cptr
-                      [Block (int_of_nat 1, [hr_int nfr; y0; y1])]) as (hB & HuA).
+                      [Block (int_of_nat 1,
+                              [hr_int nfr; Vec (Array, r0); Vec (Array, r1)])])
+            as (hB & HuA).
           destruct (hf_update_exists hB mptr
                       (List.set memo (i0 * K + i1) (Vec (Array, cptr)))) as (hC & HuB).
           destruct (hf_update_exists hC hptr
                       (List.set flags (i0 * K + i1) (hr_int 1))) as (hD & HuC).
           destruct (hf_update_exists hD nptr
                       (List.set nxtc 0 (hr_int (nfr + 1)))) as (hE & HuD).
-          destruct (hr_intern_world HF mine K hptr mptr nptr dptr Wn hn y0 y1 v0 v1
-                      i0 i1 nfr flags memo nxtc cptr hA hB hC hD hE
-                      Hwf0 Hd0 Hd1 Hi0 Hi1 Hi0K Hi1K HnfrK Hdh Hdm Hdn Hn0
-                      Hfr HuA HuB HuC HuD) as (Hwlek & Hwf' & Hden).
+          destruct (hr_intern_world HF K hptr mptr nptr Leaf Leaf_step Wn hn r0 r1 i0 i1 nfr
+                      u0 u1 g0 g1 flags memo nxtc cptr hA hB hC hD hE
+                      Hwf0 Hcr0 Hcr1 Hi0K Hi1K HnfrK Hdh Hdm Hdn Hn0
+                      Hfr HuA HuB HuC HuD) as (Hwlek & Hwf' & Hcnew).
           exists (hr_own HF Wn cptr), hE, (Vec (Array, cptr)).
-          split; [ | split; [ exact Hwlek | split; [ exact Hwf' | exact Hden ] ] ].
-          eapply hr_body_step; [ exact He0 | exact He1 | exact Hi0 | exact Hi1
-                               | exact HKwb | ].
-          rewrite (proj2 (Nat.ltb_lt _ _) Hi0K),
-                  (proj2 (Nat.ltb_lt _ _) Hi1K); cbn [andb].
-          eapply hr_pair_miss with (hptr := hptr) (mptr := mptr) (nptr := nptr)
-            (x0 := y0) (x1 := y1) (a := i0) (b := i1) (nid := nfr)
-            (has := flags) (memo := memo) (nxt := nxtc) (cptr := cptr)
-            (hA := hA) (hB := hB) (hC := hC) (hD := hD).
-            all: solve [ assumption | now apply not_eq_sym | exact Hnfr1 ].
+          split; [ | split; [ exact Hwlek | split; [ exact Hwf' | ] ] ].
+          -- eapply hr_body_step; [ exact He0 | exact He1 | exact Hi0 | exact Hi1
+                                  | exact HKwb | ].
+             rewrite (proj2 (Nat.ltb_lt _ _) Hi0K),
+                     (proj2 (Nat.ltb_lt _ _) Hi1K); cbn [andb].
+             rewrite <- Hy0, <- Hy1 in HuA.
+             eapply hr_pair_miss with (hptr := hptr) (mptr := mptr) (nptr := nptr)
+               (x0 := y0) (x1 := y1) (a := i0) (b := i1) (nid := nfr)
+               (has := flags) (memo := memo) (nxt := nxtc) (cptr := cptr)
+               (hA := hA) (hB := hB) (hC := hC) (hD := hD).
+             all: solve [ assumption | now apply not_eq_sym | exact Hnfr1 ].
+          -- eapply hrd_pair;
+               [ exact (proj1 Hcnew) | exact (proj2 Hcnew)
+               | rewrite <- Hy0; eapply hr_denotes_wlek; [ exact Hwlek | exact Hd0 ]
+               | rewrite <- Hy1; eapply hr_denotes_wlek; [ exact Hwlek | exact Hd1 ] ].
         * (* counter exhausted: fall back *)
           exists (hr_own HF Wn cp), hBp, (Vec (Array, cp)).
           split; [ | split; [ exact Hwlekp | split; [ exact Hwfp | exact Hdenp ] ] ].
@@ -1861,31 +1961,35 @@ Section hr_pair_build.
           eapply hr_pair_full with (hptr := hptr) (nptr := nptr)
             (x0 := y0) (x1 := y1) (a := i0) (b := i1) (nid := nfr)
             (has := flags) (nxt := nxtc) (cptr := cp) (hA := hAp).
-            all: solve [ assumption | now apply not_eq_sym ].
+          all: solve [ assumption | now apply not_eq_sym ].
       + (* the slot is taken: reuse the memoised node *)
         destruct (Hmemo _ HkeyKK Hhit)
-          as (w0 & w1 & j0 & j1 & q0 & q1 & u0 & g0 & u1 & g1 &
-              Hq0 & Hq1 & Hj0 & Hj1 & Hk & Hden0 & Hden1 & Hdenq).
+          as (j0 & j1 & q0 & q1 & q & j & w0 & gq0 & w1 & gq1 &
+              Hq0 & Hq1 & Hj0 & Hj1 & Hk & Hslot & Hcq).
         destruct (hr_key_inj K i0 i1 j0 j1 Hi1K Hj1 Hk) as [<- <-].
-        assert (Hw0 : v0 = w0).
-        { eapply (hr_same_id HF mine K hptr mptr nptr dptr Wn hn Hwf0
-                    y0 (Vec (Array, q0)) v0 w0 i0 Hi0K Hd0 Hden0 Hi0).
-          eapply hr_node_at_id; [ exact HF | exact Hml3 | exact Hden0 | exact Hq0 ]. }
-        assert (Hw1 : v1 = w1).
-        { eapply (hr_same_id HF mine K hptr mptr nptr dptr Wn hn Hwf0
-                    y1 (Vec (Array, q1)) v1 w1 i1 Hi1K Hd1 Hden1 Hi1).
-          eapply hr_node_at_id; [ exact HF | exact Hml3 | exact Hden1 | exact Hq1 ]. }
-        subst w0 w1.
-        exists Wn, hn, (hr_slot memo (i0 * K + i1)).
-        split; [ | split; [ apply wlek_refl | split; [ exact Hwf0 | exact Hdenq ] ] ].
-        eapply hr_body_step; [ exact He0 | exact He1 | exact Hi0 | exact Hi1
-                             | exact HKwb | ].
-        rewrite (proj2 (Nat.ltb_lt _ _) Hi0K),
-                (proj2 (Nat.ltb_lt _ _) Hi1K); cbn [andb].
-        eapply hr_pair_hit with (hptr := hptr) (mptr := mptr)
-          (x0 := y0) (x1 := y1) (a := i0) (b := i1)
-          (has := flags) (memo := memo).
+        (* my children and the memo's carry the same ids, so by the invariant
+           they hold the same block, and the denotation moves across *)
+        destruct (Hdet _ _ _ _ _ _ _ Hi0K Hcr0 Hq0) as [Ht0 Hf0].
+        destruct (Hdet _ _ _ _ _ _ _ Hi1K Hcr1 Hq1) as [Ht1 Hf1].
+        assert (Hd0q : hr_denotes mine Wn hn (Vec (Array, q0)) v0).
+        { eapply (hr_denotes_same_cell HF mine Wn hn r0 q0 i0 u0 g0);
+            [ exact Hcr0 | rewrite Ht0, Hf0; exact Hq0 | rewrite <- Hy0; exact Hd0 ]. }
+        assert (Hd1q : hr_denotes mine Wn hn (Vec (Array, q1)) v1).
+        { eapply (hr_denotes_same_cell HF mine Wn hn r1 q1 i1 u1 g1);
+            [ exact Hcr1 | rewrite Ht1, Hf1; exact Hq1 | rewrite <- Hy1; exact Hd1 ]. }
+        exists Wn, hn, (Vec (Array, q)).
+        split; [ | split; [ apply wlek_refl | split; [ exact Hwf0 | ] ] ].
+        * eapply hr_body_step; [ exact He0 | exact He1 | exact Hi0 | exact Hi1
+                               | exact HKwb | ].
+          rewrite (proj2 (Nat.ltb_lt _ _) Hi0K),
+                  (proj2 (Nat.ltb_lt _ _) Hi1K); cbn [andb].
+          rewrite <- Hslot.
+          eapply hr_pair_hit with (hptr := hptr) (mptr := mptr)
+            (x0 := y0) (x1 := y1) (a := i0) (b := i1)
+            (has := flags) (memo := memo).
           all: solve [ assumption | now apply not_eq_sym ].
+        * eapply hrd_pair;
+            [ exact (proj1 Hcq) | exact (proj2 Hcq) | exact Hd0q | exact Hd1q ].
     - (* second id out of range *)
       exists (hr_own HF Wn cp), hBp, (Vec (Array, cp)).
       split; [ | split; [ exact Hwlekp | split; [ exact Hwfp | exact Hdenp ] ] ].
@@ -1942,7 +2046,8 @@ Section hr_correct_pair.
   Local Notation UPI := (hr_upi mine inner_upi).
   Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
   Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv).
-  Local Notation WF := (hr_wf_world HF mine K hptr mptr nptr dptr).
+  Local Notation WF :=
+    (hr_wf_world HF K hptr mptr nptr (hr_leaf dptr hptr mptr nptr)).
 
   Lemma hr_vr' W h x v : hr_denotes mine W h x v -> VR W h v x.
   Proof.
@@ -1998,8 +2103,11 @@ Section hr_correct_pair.
     pose proof (hr_vr_inv _ _ _ _ Hty0 Hr0) as Hd0.
     pose proof (hr_vr_inv _ _ _ _ Hty1 Hr1) as Hd1.
     (* build the node under the two bound arguments *)
-    destruct (hr_pair_build HF mine K hptr mptr nptr dptr globals Hgo Hroom
-                HKwb HKK Hml
+    destruct (hr_pair_build HF mine K hptr mptr nptr
+                (hr_leaf dptr hptr mptr nptr) (hr_leaf_step HF dptr hptr mptr nptr)
+                globals (conj (proj1 Hgo)
+                              (conj (proj1 (proj2 Hgo)) (proj1 (proj2 (proj2 Hgo)))))
+                Hroom HKwb HKK Hml
                 (Malfunction.Ident.Map.add hr_x1 y1
                    (Malfunction.Ident.Map.add hr_x0 y0 locals))
                 Wn hn y0 y1 v0 v1 Hwf Hd0 Hd1 eq_refl eq_refl)
@@ -2050,7 +2158,8 @@ Section hr_correct_all.
   Local Notation UPI := (hr_upi mine inner_upi).
   Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
   Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv).
-  Local Notation WF := (hr_wf_world HF mine K hptr mptr nptr dptr).
+  Local Notation WF :=
+    (hr_wf_world HF K hptr mptr nptr (hr_leaf dptr hptr mptr nptr)).
 
   Lemma hr_vr2 W h x v : hr_denotes mine W h x v -> VR W h v x.
   Proof.
@@ -2185,6 +2294,58 @@ Section hr_share.
   Hypothesis Hmh : mptr <> hptr.
   Hypothesis Hnh : nptr <> hptr.
   Hypothesis Hnm : nptr <> mptr.
+
+  (* One whole [Pair] build, cold path: the lambda that binds the two
+     arguments, the range guard, and the memo miss.  Chaining these is what a
+     nested term does. *)
+  Lemma hr_pair_miss_full (locals : Malfunction.Ident.Map.t)
+      (h0 h1 h hA hB hC hD hE : heap) (K a b nid : nat)
+      (has memo nxt : list SemanticsSpec.value) (cptr : pointer)
+      (e0 e1 : Malfunction.t) (x0 x1 : SemanticsSpec.value) :
+    SemanticsSpec.eval globals locals h0 e0 h1 x0 ->
+    SemanticsSpec.eval globals locals h1 e1 h x1 ->
+    deref h hptr has -> deref h mptr memo -> deref h nptr nxt ->
+    hf_alloc h hptr -> hf_alloc h mptr -> hf_alloc h nptr ->
+    hr_node_id h x0 a -> hr_node_id h x1 b ->
+    (a < K)%nat -> (b < K)%nat ->
+    (Z.of_nat (a * K) < 2 ^ 62)%Z ->
+    (Z.of_nat (a * K + b) < 2 ^ 62)%Z ->
+    (Z.of_nat (nid + 1) < 2 ^ 62)%Z ->
+    (Z.of_nat K < Malfunction.Int63.wB)%Z ->
+    (a * K + b < List.length has)%nat ->
+    (a * K + b < List.length memo)%nat ->
+    nth (a * K + b) has (fail "") = value_Int (Int, 0%Z) ->
+    (0 < List.length nxt)%nat ->
+    nth 0 nxt (fail "") = value_Int (Int, Z.of_nat nid) ->
+    (nid < K)%nat ->
+    (3 < int_to_nat PArray.max_length)%nat ->
+    fresh h cptr hA ->
+    update hA cptr
+      [Block (int_of_nat 1, [value_Int (Int, Z.of_nat nid); x0; x1])] hB ->
+    update hB mptr (List.set memo (a * K + b) (Vec (Array, cptr))) hC ->
+    update hC hptr (List.set has  (a * K + b) (value_Int (Int, 1%Z))) hD ->
+    update hD nptr (List.set nxt 0 (value_Int (Int, Z.of_nat (nid + 1)))) hE ->
+    SemanticsSpec.eval globals locals h0 (hr_constr_pair K e0 e1) hE
+      (Vec (Array, cptr)).
+  Proof.
+    intros He0 He1 Hdh Hdm Hdn Hah Ham Han Hn0 Hn1 HaK HbK HbM HbKey Hb1 HKwb
+           Hlth Hltm Hhas Hltn Hnxt HnidK Hml Hfr HuA HuB HuC HuD.
+    eapply hr_enter; [ exact He0 | exact He1 | ].
+    (* [x0]/[x1]/[a]/[b] appear only in hypotheses, so [eapply] leaves them as
+       evars and [with] binds them positionally; apply explicitly instead *)
+    refine (hr_body_step globals
+              (Malfunction.Ident.Map.add hr_x1 x1
+                 (Malfunction.Ident.Map.add hr_x0 x0 locals))
+              h hE K a b x0 x1 (Vec (Array, cptr))
+              eq_refl eq_refl Hn0 Hn1 HKwb _).
+    rewrite (proj2 (Nat.ltb_lt _ _) HaK), (proj2 (Nat.ltb_lt _ _) HbK);
+      cbn [andb].
+    eapply hr_pair_miss with (hptr := hptr) (mptr := mptr) (nptr := nptr)
+      (x0 := x0) (x1 := x1) (a := a) (b := b) (nid := nid)
+      (has := has) (memo := memo) (nxt := nxt) (cptr := cptr)
+      (hA := hA) (hB := hB) (hC := hC) (hD := hD).
+    all: solve [ assumption | now apply not_eq_sym | reflexivity ].
+  Qed.
 
   Lemma hr_shares (locals : Malfunction.Ident.Map.t)
       (h hA hB hC hD hE : heap) (K a b nid : nat)
