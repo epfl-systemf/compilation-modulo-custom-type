@@ -24,6 +24,11 @@ theories/Pipeline.v
 
 theories/CompileCorrect.v
 theories/DefaultCorrect.v
+theories/HeapFacts.v
+theories/Hashcons.v
+theories/HashconsRec.v
+theories/HashconsBool.v
+theories/HashconsDemo.v
 theories/PipelineCorrect.v
 
 theories/RealizabilitySemantics.v

@@ -343,6 +343,15 @@ Definition dinv `{Heap} (Sigma : EAst.global_declarations)
   : world dbackend -> heap -> EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop :=
   fun _ _ v x => no_clos_deep v -> x = compile_value Sigma v.
 
+(* The default backend allocates nothing and mutates nothing, so its global
+   invariant is trivial.  A backend like hash-consing puts its table
+   well-formedness here. *)
+Definition dwf_world `{Heap} : world dbackend -> heap -> Prop := fun _ _ => True.
+
+(* The default backend demands nothing of the global environment. *)
+Definition dglobals_ok `{Heap} :
+  list (Malfunction.Ident.t * SemanticsSpec.value) -> Prop := fun _ => True.
+
 Notation dval_rel Sigma := (val_rel Sigma uci uei upi dbackend dvbackend (dinv Sigma)).
 
 Lemma val_rel_compile_value `{Heap} Sigma :
@@ -481,34 +490,42 @@ Proof.
 Qed.
 
 Lemma uci_correct_default `{Heap} Sigma :
-  forall globals locals i num_args m args es W h Wn hn xs,
+  forall globals locals i num_args m args es W h Wn hn xs cn,
+    dglobals_ok globals ->
     lookup_constructor_args Sigma i = Some num_args ->
+    nth_error num_args m = Some cn ->
+    (List.length args <= cn)%nat ->
+    (* full application; the default representation does not need it *)
+    nth_error num_args m = Some (List.length args) ->
     List.length num_args < BinInt.Z.to_nat Malfunction.Int63.wB ->
     List.length args < int_to_nat PArray.max_length ->
     Forall2_acc (SemanticsSpec.eval globals locals) h es hn xs ->
     wpres Sigma uci uei upi dbackend dvbackend (dinv Sigma) W h Wn hn ->
+    dwf_world Wn hn ->
     Forall2 (dval_rel Sigma Wn hn) args xs ->
     Forall (wf_value Sigma) args ->
     exists W' h' x,
       SemanticsSpec.eval globals locals h (uci i num_args m es) h' x /\
       wpres Sigma uci uei upi dbackend dvbackend (dinv Sigma) Wn hn W' h' /\
+      dwf_world W' h' /\
       dval_rel Sigma W' h' (vConstruct i m args) x.
 Proof.
-  intros globals locals i num_args m args es W h Wn hn xs Hlk Hwb Hml Hes Hp Hrel Hwfargs.
+  intros globals locals i num_args m args es W h Wn hn xs cn
+    Hgo Hlk Hcn Hcnle Hfull Hwb Hml Hes Hp Hww Hrel Hwfargs.
   pose proof (Forall2_length Hrel) as Hlens.
   pose proof (default_val_rel_constr Sigma i num_args m args xs Wn hn
                 Hlk Hwb Hml Hrel Hwfargs) as Hvr.
   destruct args as [ | v0 args' ].
   - destruct xs as [ | ? ? ]; [ | simpl in Hlens; discriminate ].
     inversion Hes; subst.
-    do 3 eexists. split; [ | split; [ apply wpres_refl | exact Hvr ] ].
+    do 3 eexists. split; [ | split; [ apply wpres_refl | split; [ exact I | exact Hvr ] ] ].
     rewrite uci_nil. eapply eval_num; [ | | reflexivity ].
     + abs_max_length; abs_wB. lia.
     + apply lt_wB_of_nat. pose proof (nonblocks_until_le m num_args).
       abs_max_length; abs_wB. lia.
   - destruct xs as [ | x0 xs' ]; [ simpl in Hlens; discriminate | ].
     destruct es as [ | e0 es' ]; [ inversion Hes | ].
-    do 3 eexists. split; [ | split; [ apply wpres_refl | exact Hvr ] ].
+    do 3 eexists. split; [ | split; [ apply wpres_refl | split; [ exact I | exact Hvr ] ] ].
     rewrite uci_cons. eapply SemanticsSpec.eval_block; [ exact Hes | ].
     rewrite <- Hlens. exact Hml.
 Qed.
@@ -594,12 +611,13 @@ Theorem forward_sim_default `{Heap} Sigma Sigma' s t Gamma Gamma' W h :
   exists v W' h',
     SemanticsSpec.eval Sigma' Gamma' h (compile Sigma uci uei upi s) h' v /\
     wpres Sigma uci uei upi dbackend dvbackend (dinv Sigma) W h W' h' /\
+    dwf_world W' h' /\
     dval_rel Sigma W' h' t v.
 Proof.
   intros Hextr HG HS Hglob Hs Hnl Hwfg Hwfs Hwfe Heval.
-  eapply (forward_sim Sigma uci uei upi dbackend dvbackend (dinv Sigma));
+  eapply (forward_sim Sigma uci uei upi dbackend dvbackend (dinv Sigma) dwf_world dglobals_ok);
     try eassumption;
-    try exact dbackend_dec;
+    try exact dbackend_dec; try exact I;
     try exact (uci_correct_default Sigma);
     try exact uci_wf_default; try exact uei_wf_default; try exact upi_wf_default;
     try exact (fun globals locals h a p' Gamma Hp =>
@@ -625,7 +643,7 @@ Proof.
   intros Hextr HG HS Hglob Hs Hnl Hwfg Hwfs Hwfe Hnc Heval.
   destruct (forward_sim_default Sigma Sigma' s t Gamma Gamma' W h
               Hextr HG HS Hglob Hs Hnl Hwfg Hwfs Hwfe Heval)
-    as (v & W' & h' & Hev & Hp & Hrel).
+    as (v & W' & h' & Hev & Hp & _ & Hrel).
   assert (Hwt : wf_value Sigma t) by (eapply eval_wf; eassumption).
   exists h'. now rewrite <- (val_rel_compile_value Sigma t Hwt Hnc W' h' v Hrel).
 Qed.
@@ -680,12 +698,13 @@ Theorem forward_sim_default_wf `{Heap} Sigma Sigma' s t Gamma Gamma' W h :
   exists v W' h',
     SemanticsSpec.eval Sigma' Gamma' h (compile Sigma uci uei upi s) h' v /\
     wpres Sigma uci uei upi dbackend dvbackend (dinv Sigma) W h W' h' /\
+    dwf_world W' h' /\
     dval_rel Sigma W' h' t v.
 Proof.
   intros Hextr HG HS Hwfg Hwfs Hwfe Heval.
-  eapply (forward_sim_wf Sigma uci uei upi dbackend dvbackend (dinv Sigma));
+  eapply (forward_sim_wf Sigma uci uei upi dbackend dvbackend (dinv Sigma) dwf_world dglobals_ok);
     try eassumption;
-    try exact dbackend_dec;
+    try exact dbackend_dec; try exact I;
     try exact (uci_correct_default Sigma);
     try exact uci_wf_default; try exact uei_wf_default; try exact upi_wf_default;
     try exact (fun globals locals h a p' Gamma Hp =>
@@ -725,7 +744,7 @@ Proof.
   destruct (forward_sim_default_wf Sigma Sigma' s t Gamma Gamma' W h Hextr
               (default_env_rel Sigma Gamma Gamma' W h Hextr Hwfe HG)
               (default_malfunction_env_rel Sigma Sigma' W h Hextr Hwfg HS)
-              Hwfg Hwfs Hwfe Heval) as (v & W' & h' & Hev & Hp & Hrel).
+              Hwfg Hwfs Hwfe Heval) as (v & W' & h' & Hev & Hp & _ & Hrel).
   exists v, h', W'. split; assumption.
 Qed.
 
@@ -761,7 +780,7 @@ Proof.
   destruct (forward_sim_default_wf Sigma Sigma' s t Gamma Gamma' W h Hextr
               (default_env_rel Sigma Gamma Gamma' W h Hextr Hwfe HG)
               (default_malfunction_env_rel Sigma Sigma' W h Hextr Hwfg HS)
-              Hwfg Hwfs Hwfe Heval) as (v & W' & h' & Hev & Hp & Hrel).
+              Hwfg Hwfs Hwfe Heval) as (v & W' & h' & Hev & Hp & _ & Hrel).
   exists v, h'. split; [ exact Hev | ].
   pose proof (val_rel_isFunction Sigma uci uei upi dbackend dvbackend (dinv Sigma)
                 W' h' t v Hrel) as Hf.
@@ -793,7 +812,7 @@ Proof.
   destruct (forward_sim_default_wf Sigma Sigma' s t Gamma Gamma' W h Hextr
               (default_env_rel Sigma Gamma Gamma' W h Hextr Hwfe HG)
               (default_malfunction_env_rel Sigma Sigma' W h Hextr Hwfg HS)
-              Hwfg Hwfs Hwfe Heval) as (v & W' & h' & Hev & Hp & Hrel).
+              Hwfg Hwfs Hwfe Heval) as (v & W' & h' & Hev & Hp & _ & Hrel).
   assert (Hwt : wf_value Sigma t) by (eapply eval_wf; eassumption).
   exists h'. now rewrite <- (val_rel_compile_value Sigma t Hwt Hnc W' h' v Hrel).
 Qed.

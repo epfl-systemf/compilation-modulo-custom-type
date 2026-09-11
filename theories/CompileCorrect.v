@@ -1099,6 +1099,16 @@ Proof.
   constructor; [ eapply eval_wf; eassumption | now apply IHHa ].
 Qed.
 
+(* [wf_value] records the constructor's arity, so a well-formed constructor
+   value is fully applied.  This is what [uci_correct]'s full-application
+   hypothesis is discharged from. *)
+Lemma wf_value_nth Sigma i m args num_args :
+  wf_value Sigma (EWcbvEvalNamed.vConstruct i m args) ->
+  lookup_constructor_args Sigma i = Some num_args ->
+  nth_error num_args m = Some (List.length args).
+Proof. intros Hw Hlk. inversion Hw; subst. congruence. Qed.
+
+
 
 Lemma eval_nolazy Sigma Gamma s t :
   nolazy_globals Sigma ->
@@ -1478,9 +1488,34 @@ Section Correctness.
       rtoProp. destruct b; cbn in *; try discriminate; f_equal; [ now simp compile | now apply IH ].
   Qed.
 
+  (* mypatcher's [wf_world] (LowerClightCorrect.v:137): the global invariant a
+     backend maintains about the heap -- e.g. "the hash-cons tables agree and
+     every set slot holds a well-formed interned value".  [inv] cannot express
+     that: it is indexed by a value, so it says nothing before the first value
+     of that backend exists.  Threaded like mypatcher's: assumed on entry to
+     every obligation, re-established on exit, beside [wpres] rather than
+     inside it. *)
+  Variable wf_world : world backend -> heap -> Prop.
+
+  (* What a backend demands of the Malfunction global environment -- e.g. "the
+     hash-cons tables are there".  mypatcher gets this for free by fixing [ge]
+     as a section variable; ours quantifies [globals], so it needs a hook. *)
+  Variable globals_ok : list (Malfunction.Ident.t * SemanticsSpec.value) -> Prop.
+
   Hypothesis uci_correct :
-    forall globals locals i num_args m args es W h Wn hn xs,
+    forall globals locals i num_args m args es W h Wn hn xs cn,
+      globals_ok globals ->
       lookup_constructor_args Sigma i = Some num_args ->
+      (* the arity of constructor [m], as [eval_construct_block] reports it.
+         A layer that owns an all-nullary type reads [args = []] off this. *)
+      nth_error num_args m = Some cn ->
+      (List.length args <= cn)%nat ->
+      (* Full application.  The source term's own wellformedness forces it
+         ([cstr_as_blocks] checks [p + a == #|block_args|], EWellformed.v:147),
+         and a layer that inspects its arguments needs it: a two-field
+         constructor has no representation with one field.  Layers that ignore
+         their arguments -- anything all-nullary -- simply do not use this. *)
+      nth_error num_args m = Some (List.length args) ->
       List.length num_args < BinInt.Z.to_nat Malfunction.Int63.wB ->
       List.length args < int_to_nat PArray.max_length ->
       (* Unlike mypatcher, [uci] is handed the argument *terms*, not temporaries
@@ -1489,11 +1524,13 @@ Section Correctness.
          work starts from there. *)
       Forall2_acc (SemanticsSpec.eval globals locals) h es hn xs ->
       wpres W h Wn hn ->
+      wf_world Wn hn ->
       Forall2 (val_rel Wn hn) args xs ->
       Forall (wf_value Sigma) args ->
       exists W' h' x,
         SemanticsSpec.eval globals locals h (uci i num_args m es) h' x /\
         wpres Wn hn W' h' /\
+        wf_world W' h' /\
         val_rel W' h' (vConstruct i m args) x.
 
   Lemma val_rel_clos_inv W h na b env x :
@@ -1675,58 +1712,74 @@ Section Correctness.
          b.(EAst.cstr_nargs) < int_to_nat PArray.max_length) ->
     env_rel (VR W h) Gamma Gamma' ->
     malfunction_env_rel Sigma' W h ->
+    globals_ok Sigma' ->
     nolazy_globals Sigma ->
     nolazy s -> nolazy_env Gamma ->
     wf_globals Sigma ->
     EWellformed.wellformed (efl := mlf_named_flags) Sigma 0 s ->
     wf_env_val Sigma Gamma ->
+    wf_world W h ->
     EWcbvEvalNamed.eval Sigma Gamma s t ->
     exists v W' h', SemanticsSpec.eval Sigma' Gamma' h (compile Sigma uci uei upi s) h' v
-                 /\ wpres W h W' h' /\ VR W' h' t v.
+                 /\ wpres W h W' h' /\ wf_world W' h' /\ VR W' h' t v.
   Proof.
-    intros Hextr HG HS Hglob Hs Hnl Hwfg Hwfs Hwfe Heval.
-    revert Gamma' W h HG HS Hs Hnl Hwfs Hwfe.
-    induction Heval; intros Gamma_ W h HG HS Hs Hnl Hwfs Hwfe;
+    intros Hextr HG HS Hgo Hglob Hs Hnl Hwfg Hwfs Hwfe Hww Heval.
+    revert Gamma' W h HG HS Hs Hnl Hwfs Hwfe Hww.
+    induction Heval; intros Gamma_ W h HG HS Hs Hnl Hwfs Hwfe Hww;
+      (* keep the term's wellformedness intact: [uci_correct]'s
+         full-application hypothesis is read off it via [eval_wf] *)
+      pose proof Hwfs as Hwfs0;
       cbn in Hs, Hwfs; rtoProp; simp compile; try rewrite <- !compile_equation_1.
     1: {
       pose proof HG as HG1.
       unfold EWcbvEvalNamed.lookup, lookup in *.
-      do 3 eexists. split; [ econstructor | split; [ apply wpres_refl | ] ]. now apply HG1. }
+      do 3 eexists. split; [ econstructor | split; [ apply wpres_refl | split; [ eassumption | ] ] ]. now apply HG1. }
     2: {
-      cbn. do 3 eexists. split; [ econstructor | split; [ apply wpres_refl | ] ].
+      cbn. do 3 eexists. split; [ econstructor | split; [ apply wpres_refl | split; [ eassumption | ] ] ].
       econstructor; [ reflexivity | exact HG | apply apply_hit_Func ]. }
     2: {
       cbn.
-      destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe)
-        as (v1 & W1 & h1 & Hev1 & Hp1 & Hrel1).
+      destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe ltac:(eassumption))
+        as (v1 & W1 & h1 & Hev1 & Hp1 & Hww1 & Hrel1).
       destruct (IHHeval2 _ _ _ (env_rel_add _ _ _ _ _ _ (env_rel_wpres _ _ _ _ _ _ Hp1 HG) Hrel1)
                   (malfunction_env_rel_wpres _ _ _ _ _ Hp1 HS) ltac:(assumption)
                   (nolazy_env_add _ _ _ Hnl (eval_nolazy _ _ _ _ Hglob Heval1 ltac:(assumption) Hnl))
                   ltac:(eapply wellformed_named_depth; eassumption)
                   (wf_env_add _ _ _ _ Hwfe
                      (eval_wf _ _ _ _ Hwfg Heval1
-                        ltac:(eapply wellformed_named_depth; eassumption) Hwfe)))
-        as (v2 & W2 & h2 & Hev2 & Hp2 & Hrel2).
-      do 3 eexists. split; [ | split; [ eapply wpres_trans; eassumption | exact Hrel2 ] ].
+                        ltac:(eapply wellformed_named_depth; eassumption) Hwfe)) ltac:(eassumption))
+        as (v2 & W2 & h2 & Hev2 & Hp2 & Hww2 & Hrel2).
+      do 3 eexists. split; [ | split; [ eapply wpres_trans; eassumption | split; [ eassumption | exact Hrel2 ] ] ].
       econstructor; [ exact Hev1 | econstructor; exact Hev2 ]. }
     5: {
       edestruct HS as (x & Hin & Hrel); [ eassumption | eassumption | eassumption | ].
-      do 3 eexists. split; [ econstructor; exact Hin | split; [ apply wpres_refl | exact Hrel ] ]. }
+      do 3 eexists. split; [ econstructor; exact Hin | split; [ apply wpres_refl | split; [ eassumption | exact Hrel ] ] ]. }
     6: {
       edestruct lookup_constructor_args_spec as (Eli & Elo & Ecd & Ec); [ eassumption | ].
       rewrite Elo.
       destruct (Hextr _ _ _ Eli) as [ Hwb Hml ].
       pose proof (Hml _ _ Ecd) as Hcb.
       edestruct (uci_correct Sigma' Gamma_ ind (map EAst.cstr_nargs (EAst.ind_ctors idecl))
-                   c (@nil EWcbvEvalNamed.value) [] W h W h []) as (W' & h' & x & Hev & Hp & Hrel).
+                   c (@nil EWcbvEvalNamed.value) [] W h W h []) as (W' & h' & x & Hev & Hp & Hwwu & Hrel).
+      - exact Hgo.
       - exact Elo.
+      - exact Ec.
+      - cbn; lia.
+      - eapply wf_value_nth; [ | exact Elo ].
+        eapply eval_wf;
+          [ exact Hwfg
+          | eapply eval_construct_block_empty; eassumption
+          | cbn -[forallb]; repeat (apply andb_true_intro; split);
+            try assumption; try reflexivity
+          | exact Hwfe ].
       - now rewrite length_map.
       - cbn. abs_max_length; lia.
       - econstructor.
       - apply wpres_refl.
+      - exact Hww.
       - econstructor.
       - constructor.
-      - do 3 eexists. split; [ exact Hev | split; [ exact Hp | exact Hrel ] ]. }
+      - do 3 eexists. split; [ exact Hev | split; [ exact Hp | split; [ eassumption | exact Hrel ] ] ]. }
     5: {
       edestruct lookup_constructor_args_spec as (Eli & Elo & Ecd & Ec); [ eassumption | ].
       destruct (Hextr _ _ _ Eli) as [ Hwb Hml ].
@@ -1739,53 +1792,76 @@ Section Correctness.
                 Forall2_acc (SemanticsSpec.eval Sigma' Gamma_) h
                         (map (compile Sigma uci uei upi) args) hn xs /\
                 wpres W h Wn hn /\
+                wf_world Wn hn /\
                 Forall2 (VR Wn hn) args' xs).
-      { clear - a IHa HG HS Hnl Hs Hwfg Hwfe H3.
+      { clear - a IHa HG HS Hnl Hs Hwfg Hwfe Hww H3.
         unfold is_true in Hs, H3. rewrite forallb_forall in Hs, H3.
-        revert W h HG HS Hs H3. induction a; cbn; intros W h HG HS Hs H3.
-        - exists [], W, h. split; [ constructor | split; [ apply wpres_refl | constructor ] ].
+        revert W h HG HS Hs H3 Hww. induction a; cbn; intros W h HG HS Hs H3 Hww.
+        - exists [], W, h.
+          split; [ constructor | split; [ apply wpres_refl | split; [ exact Hww | constructor ] ] ].
         - destruct IHa as [IH1 IH2].
           destruct (IH1 _ _ _ HG HS ltac:(apply Hs; now left) Hnl
-                      ltac:(apply H3; now left) Hwfe) as (v & W1 & h1 & Hv & Hp1 & Hrv).
+                      ltac:(apply H3; now left) Hwfe Hww) as (v & W1 & h1 & Hv & Hp1 & Hww1 & Hrv).
           destruct (IHa0 IH2 W1 h1 (env_rel_wpres _ _ _ _ _ _ Hp1 HG)
                       (malfunction_env_rel_wpres _ _ _ _ _ Hp1 HS)
                       ltac:(intros q Hq; apply Hs; now right)
-                      ltac:(intros q Hq; apply H3; now right))
-            as (xs & W2 & h2 & Hxs1 & Hp2 & Hxs2).
+                      ltac:(intros q Hq; apply H3; now right) Hww1)
+            as (xs & W2 & h2 & Hxs1 & Hp2 & Hww2 & Hxs2).
           exists (v :: xs), W2, h2.
           split; [ econstructor; eassumption | ].
           split; [ eapply wpres_trans; eassumption | ].
+          split; [ exact Hww2 | ].
           constructor; [ destruct Hp2 as [_ Hp2']; now apply Hp2' | exact Hxs2 ]. }
-      destruct Hargs as (xs & Wn & hn & Hxs1 & Hpn & Hxs2).
+      destruct Hargs as (xs & Wn & hn & Hxs1 & Hpn & Hwwn & Hxs2).
       destruct args as [ | a0 args0 ].
       - simp compile. rewrite Elo.
         edestruct (uci_correct Sigma' Gamma_ ind (map EAst.cstr_nargs (EAst.ind_ctors idecl))
-                     c args' (@nil Malfunction.t) W h Wn hn xs) as (W' & h' & x & Hev & Hp & Hrel).
+                     c args' (@nil Malfunction.t) W h Wn hn xs) as (W' & h' & x & Hev & Hp & Hwwu & Hrel).
+        + exact Hgo.
         + exact Elo.
+        + exact Ec.
+        + rewrite Hlen. exact l.
+        + eapply wf_value_nth; [ | exact Elo ].
+          eapply eval_wf;
+            [ exact Hwfg
+            | eapply eval_construct_block; eassumption
+            | exact Hwfs0
+            | exact Hwfe ].
         + now rewrite length_map.
         + rewrite Hlen. cbn. abs_max_length; lia.
         + exact Hxs1.
         + exact Hpn.
+        + exact Hwwn.
         + exact Hxs2.
         + eapply eval_wf_args; eassumption.
         + do 3 eexists. split;
-            [ exact Hev | split; [ eapply wpres_trans; eassumption | exact Hrel ] ].
+            [ exact Hev | split; [ eapply wpres_trans; eassumption | split; [ eassumption | exact Hrel ] ] ].
       - simp compile. rewrite Elo. rewrite MRList.map_InP_spec.
         edestruct (uci_correct Sigma' Gamma_ ind (map EAst.cstr_nargs (EAst.ind_ctors idecl))
                      c args' (map (compile Sigma uci uei upi) (a0 :: args0)) W h Wn hn xs)
-          as (W' & h' & x & Hev & Hp & Hrel).
+          as (W' & h' & x & Hev & Hp & Hwwu & Hrel).
+        + exact Hgo.
         + exact Elo.
+        + exact Ec.
+        + rewrite Hlen. exact l.
+        + eapply wf_value_nth; [ | exact Elo ].
+          eapply eval_wf;
+            [ exact Hwfg
+            | eapply eval_construct_block; eassumption
+            | exact Hwfs0
+            | exact Hwfe ].
         + now rewrite length_map.
         + rewrite Hlen. cbn in l |- *. abs_max_length; lia.
         + exact Hxs1.
         + exact Hpn.
+        + exact Hwwn.
         + exact Hxs2.
         + eapply eval_wf_args; eassumption.
         + do 3 eexists. split;
-            [ exact Hev | split; [ eapply wpres_trans; eassumption | exact Hrel ] ]. }
+            [ exact Hev | split; [ eapply wpres_trans; eassumption | split; [ eassumption | exact Hrel ] ] ]. }
     2: {
-      destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe)
-        as (xd & W1 & h1 & Hevd & Hp1 & Hreld).
+      destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe ltac:(eassumption))
+        as (xd & W1 & h1 & Hevd & Hp1 & Hww1 & Hreld).
       edestruct val_rel_hit as (num_args & Elo & Hhit); [ exact Hreld | ].
       specialize (Hhit W1 h1 (wlek_refl _ W1 h1)).
       unfold EGlobalEnv.constructor_isprop_pars_decl in e0.
@@ -1836,27 +1912,27 @@ Section Correctness.
                     (wf_env_add_multiple _ _ _ _ Hwfe
                        (wf_constr_args _ _ _ _
                           (eval_wf _ _ _ _ Hwfg Heval1
-                             ltac:(eapply wellformed_named_depth; eassumption) Hwfe))))
-          as (vres & W2 & h2 & Hevres & Hp2 & Hrelres).
+                             ltac:(eapply wellformed_named_depth; eassumption) Hwfe))) ltac:(eassumption))
+          as (vres & W2 & h2 & Hevres & Hp2 & Hww2 & Hrelres).
         do 3 eexists. split;
           [ eapply eval_let_named; [ exact Hevd | eapply eval_let_body; exact (Hcont _ _ Hevres) ]
-          | split; [ eapply wpres_trans; eassumption | exact Hrelres ] ]. }
+          | split; [ eapply wpres_trans; eassumption | split; [ eassumption | exact Hrelres ] ] ]. }
     4: { destruct p as [? []].
          1-2: match goal with Hp : EWcbvEval.eval_primitive _ _ _ |- _ =>
                 inversion Hp; subst end;
               simp compile; do 3 eexists; split;
-                [ econstructor | split; [ apply wpres_refl | econstructor ] ].
-         - do 3 eexists. split; [ | split; [ apply wpres_refl | econstructor ] ].
+                [ econstructor | split; [ apply wpres_refl | split; [ eassumption | econstructor ] ] ].
+         - do 3 eexists. split; [ | split; [ apply wpres_refl | split; [ eassumption | econstructor ] ] ].
            cbn. eapply uprim_strings; eassumption.
-         - do 3 eexists. split; [ | split; [ apply wpres_refl | econstructor ] ].
+         - do 3 eexists. split; [ | split; [ apply wpres_refl | split; [ eassumption | econstructor ] ] ].
            cbn. eapply uprim_arrays; eassumption. }
     all: try (cbn in Hs; discriminate Hs).
-    1: { destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe)
-           as (vf & W1 & h1 & Hevf & Hp1 & Hrelf).
+    1: { destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe ltac:(eassumption))
+           as (vf & W1 & h1 & Hevf & Hp1 & Hww1 & Hrelf).
          destruct (IHHeval2 _ _ _ (env_rel_wpres _ _ _ _ _ _ Hp1 HG)
                      (malfunction_env_rel_wpres _ _ _ _ _ Hp1 HS)
-                     ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe)
-           as (va & W2 & h2 & Heva & Hp2 & Hrela).
+                     ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe ltac:(eassumption))
+           as (va & W2 & h2 & Heva & Hp2 & Hww2 & Hrela).
          pose proof (eval_nolazy _ _ _ _ Hglob Heval1 ltac:(assumption) Hnl) as Hcl. inversion Hcl as [ ? ? ? Hb Hе | | | ]; subst.
          apply val_rel_clos_inv in Hrelf as (Hfun & G & HGenv & Hhit).
          pose proof (wf_clos_inv _ _ _ _
@@ -1868,19 +1944,19 @@ Section Correctness.
                      Hbwf
                      (wf_env_add _ _ _ _ Henvwf
                         (eval_wf _ _ _ _ Hwfg Heval2
-                           ltac:(eapply wellformed_named_depth; eassumption) Hwfe)))
-           as (vres & W3 & h3 & Hevres & Hp3 & Hrelres).
+                           ltac:(eapply wellformed_named_depth; eassumption) Hwfe)) ltac:(eassumption))
+           as (vres & W3 & h3 & Hevres & Hp3 & Hww3 & Hrelres).
          do 3 eexists. split;
            [ | split; [ eapply wpres_trans; [ eapply wpres_trans; eassumption | eassumption ]
-                      | exact Hrelres ] ].
+                      | split; [ eassumption | exact Hrelres ] ] ].
          eapply Hhit;
            [ apply compile_not_nil_mapply | exact Hevf | exact Heva | exact Hevres ]. }
-    1: { destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe)
-           as (vf & W1 & h1 & Hevf & Hp1 & Hrelf).
+    1: { destruct (IHHeval1 _ _ _ HG HS ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe ltac:(eassumption))
+           as (vf & W1 & h1 & Hevf & Hp1 & Hww1 & Hrelf).
          destruct (IHHeval3 _ _ _ (env_rel_wpres _ _ _ _ _ _ Hp1 HG)
                      (malfunction_env_rel_wpres _ _ _ _ _ Hp1 HS)
-                     ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe)
-           as (va & W2 & h2 & Heva & Hp2 & Hrela).
+                     ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe ltac:(eassumption))
+           as (va & W2 & h2 & Heva & Hp2 & Hww2 & Hrela).
          pose proof (eval_nolazy _ _ _ _ Hglob Heval1 ltac:(assumption) Hnl) as Hrc.
          inversion Hrc as [ | | ? ? ? Hbod Henv | ]; subst.
          assert (Hfn : nolazy fn).
@@ -1907,11 +1983,11 @@ Section Correctness.
                    (wf_env_add _ _ _ _
                       (wf_env_add_multiple _ _ _ _ Henvw (wf_fix_env _ _ _ Hbodw Henvw))
                       (eval_wf _ _ _ _ Hwfg Heval3
-                         ltac:(eapply wellformed_named_depth; eassumption) Hwfe)))
-           as (vres & W3 & h3 & Hevres & Hp3 & Hrelres).
+                         ltac:(eapply wellformed_named_depth; eassumption) Hwfe)) ltac:(eassumption))
+           as (vres & W3 & h3 & Hevres & Hp3 & Hww3 & Hrelres).
          do 3 eexists. split;
            [ | split; [ eapply wpres_trans; [ eapply wpres_trans; eassumption | eassumption ]
-                      | exact Hrelres ] ].
+                      | split; [ eassumption | exact Hrelres ] ] ].
          eapply Hhit;
            [ match goal with He : nth_error mfix _ = Some _ |- _ => exact He end
            | apply compile_not_nil_mapply | exact Hevf | exact Heva | exact Hevres ]. }
@@ -1959,7 +2035,7 @@ Section Correctness.
            destruct dd as [dna dbdy drarg]; cbn in *.
            destruct dbdy; cbn in Hl1; try discriminate.
            simp compile. cbn. reflexivity. }
-         do 3 eexists. split; [ | split; [ apply wpres_refl | ] ].
+         do 3 eexists. split; [ | split; [ apply wpres_refl | split; [ eassumption | ] ] ].
          - econstructor. econstructor. eapply eval_Mvar. reflexivity.
          - assert (Hb : nth idx (map (fun d => (mangle (BasicAst.string_of_name (EAst.dname d)),
                             force_lambda (compile Sigma uci uei upi (EAst.dbody d)))) mfix)
@@ -1984,14 +2060,16 @@ Section Correctness.
          b.(EAst.cstr_nargs) < int_to_nat PArray.max_length) ->
     env_rel (VR W h) Gamma Gamma' ->
     malfunction_env_rel Sigma' W h ->
+    globals_ok Sigma' ->
     wf_globals Sigma ->
     EWellformed.wellformed (efl := mlf_named_flags) Sigma 0 s ->
     wf_env_val Sigma Gamma ->
+    wf_world W h ->
     EWcbvEvalNamed.eval Sigma Gamma s t ->
     exists v W' h', SemanticsSpec.eval Sigma' Gamma' h (compile Sigma uci uei upi s) h' v
-                 /\ wpres W h W' h' /\ VR W' h' t v.
+                 /\ wpres W h W' h' /\ wf_world W' h' /\ VR W' h' t v.
   Proof.
-    intros Hextr HG HS Hwfg Hwfs Hwfe Heval.
+    intros Hextr HG HS Hgo Hwfg Hwfs Hwfe Hww Heval.
     eapply forward_sim; try eassumption.
     - now eapply wf_globals_nolazy.
     - eapply wellformed_nolazy; eassumption.
