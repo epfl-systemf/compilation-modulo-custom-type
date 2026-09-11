@@ -1,16 +1,3 @@
-(* A proof-of-concept mutating backend: hash-consing (interning) of the
-   nullary constructors of a single inductive.
-
-   Each [ti] is represented as a *pointer to a one-element array holding [i]*
-   -- deliberately boxed, where the default backend would use an immediate --
-   and two global tables ensure every occurrence of [ti] yields the same
-   pointer.  For nullary constructors this is pure overhead; the point is to
-   exercise a backend that writes to the heap.
-
-   The tables live in the Malfunction global environment [Sigma'], which the
-   pipeline theorem quantifies over, so the instantiation adds hypotheses
-   saying they are there. *)
-
 From Stdlib Require Import List Lia ZArith Bool.
 Export ListNotations.
 
@@ -22,29 +9,16 @@ From Malfunction Require Import utils_array SemanticsSpec Malfunction Compile Co
 Open Scope bs.
 Open Scope list_scope.
 
-(* As in [CompileCorrect.v]: the [Pointer]/[Heap] section variables of
-   [SemanticsSpec.eval] are explicit after discharge. *)
 Arguments SemanticsSpec.eval {_ _}.
 
-(** ** The two tables *)
-
-(* [flags.(m) = 0] means "not yet interned", [1] means "interned, and
-   [vals.(m)] is the representative". *)
 Definition hc_flags : Ident.t := "$hc_flags".
 Definition hc_vals  : Ident.t := "$hc_vals".
 
-(* The local binder the constructor code uses for a freshly allocated cell.
-   Outside the image of [mangle], like [discr_ident]. *)
 Definition hc_new : Ident.t := "$hc_new".
 
 Definition hc_num (n : nat) : Malfunction.t := Mnum (numconst_Int (int_of_nat n)).
 
 Definition hc_at (n : nat) : case := Intrange (int_of_nat n, int_of_nat n).
-
-(** ** The constructor implementation
-
-    [Mswitch] on the flag: allocate-and-record on the cold path, read the
-    table on the hot one. *)
 
 Definition hc_constr (m : nat) : Malfunction.t :=
   Mswitch
@@ -57,21 +31,10 @@ Definition hc_constr (m : nat) : Malfunction.t :=
      ; ([hc_at 1],
         Mvecget (Array, Mglobal hc_vals, hc_num m)) ]).
 
-(** ** The eliminator
-
-    Every constructor is nullary, so a branch binds nothing and the tag is
-    read straight out of the interned cell.  As in [Compile.v]'s [tCase], the
-    discriminee reaching here is always a variable. *)
-
 Definition hc_elim (discr : Malfunction.t)
     (brs : list (list Ident.t * Malfunction.t)) : Malfunction.t :=
   Mswitch (Mvecget (Array, discr, hc_num 0),
            mapi (fun i '(_, b) => ([hc_at i], b)) brs).
-
-(** ** Shapes
-
-    The framework's [uci_wf] / [uei_wf] side conditions: neither is a nullary
-    application. *)
 
 Lemma hc_constr_wf m t' : hc_constr m <> Malfunction.Mapply (t', []).
 Proof. unfold hc_constr. discriminate. Qed.
@@ -79,20 +42,9 @@ Proof. unfold hc_constr. discriminate. Qed.
 Lemma hc_elim_wf discr brs t' : hc_elim discr brs <> Malfunction.Mapply (t', []).
 Proof. unfold hc_elim. discriminate. Qed.
 
-(** ** Evaluating the tables
-
-    [int_of_nat] round-trips for the small indices we use. *)
-
-(* The indices we use are tiny, so they survive the trip through [int].
-   Proved before sealing [wB]: after the [Opaque] below, [lia] no longer tries
-   to compute 2^63, which otherwise makes every arithmetic goal in this file
-   take minutes.  Same trap as [CompileCorrect.v]. *)
 Lemma hc_small n : (n <= 8)%nat -> (Z.of_nat n < Malfunction.Int63.wB)%Z.
 Proof. intros Hn. change Malfunction.Int63.wB with (2 ^ 63)%Z. lia. Qed.
 
-(* Discharge the bound for the two constants *once*.  [apply hc_small] costs
-   ~45s each time it is run -- see the [-time] note in CLAUDE.md -- so it must
-   not appear inside a tactic that is elaborated repeatedly. *)
 Lemma hc_wb_0 : (Z.of_nat 0 < Malfunction.Int63.wB)%Z.
 Proof. apply hc_small. lia. Qed.
 
@@ -110,9 +62,6 @@ Proof.
   apply Z.mod_small. lia.
 Qed.
 
-(* Reading slot [n] of a table held in a global.  Stated existentially
-   because [eval_vecget]'s conclusion carries the index bounds test in its
-   value, which only reduces once the index is known. *)
 Lemma hc_table_get `{Heap} (globals : list (Ident.t * SemanticsSpec.value))
     (locals : Malfunction.Ident.Map.t) (h : heap) (nm : Ident.t)
     (ptr : pointer) (arr : list SemanticsSpec.value) (n : nat) :
@@ -136,9 +85,6 @@ Proof.
   cbn [vector_type_eqb]. rewrite Hb, Nat2Z.id. exact (fun x => x).
 Qed.
 
-(** ** The hot path: the value is already interned, so nothing is allocated
-    and the heap is unchanged. *)
-
 Lemma hc_constr_hit `{Heap} (globals : list (Ident.t * SemanticsSpec.value))
     (locals : Malfunction.Ident.Map.t) (h : heap)
     (fptr vptr : pointer) (flags vals : list SemanticsSpec.value) (m : nat) :
@@ -160,7 +106,6 @@ Proof.
   - eapply hc_table_get; eassumption.
 Qed.
 
-(* Reading back a just-bound local. *)
 Lemma hc_eval_var `{Heap} (globals : list (Ident.t * SemanticsSpec.value))
     (locals : Malfunction.Ident.Map.t) (id : Ident.t) (v : SemanticsSpec.value) (h : heap) :
   SemanticsSpec.eval globals (Malfunction.Ident.Map.add id v locals) h (Mvar id) h v.
@@ -173,7 +118,6 @@ Proof.
   rewrite eqb_refl. exact (fun x => x).
 Qed.
 
-(* Writing slot [n] of a table held in a global. *)
 Lemma hc_table_set `{Heap} (globals : list (Ident.t * SemanticsSpec.value))
     (locals : Malfunction.Ident.Map.t) (h h' : heap) (nm : Ident.t)
     (ptr : pointer) (arr : list SemanticsSpec.value) (n : nat)
@@ -203,9 +147,6 @@ Proof.
   cbn [vector_type_eqb]. rewrite Hb. exact (fun x => x).
 Qed.
 
-(** ** The cold path: nothing interned yet, so we allocate a cell, record it
-    in both tables, and return it.  This is the step that mutates. *)
-
 Lemma hc_constr_miss `{Heap} (globals : list (Ident.t * SemanticsSpec.value))
     (locals : Malfunction.Ident.Map.t) (h hA hB hC hD : heap)
     (fptr vptr ptr : pointer)
@@ -233,7 +174,7 @@ Proof.
   - eapply hc_table_get; eassumption.
   - rewrite Hflag; vm_compute; reflexivity.
   - eapply eval_let_named.
-    + (* allocate the one-cell array holding the tag *)
+    +
       eassert (Hnew : SemanticsSpec.eval globals locals h
                         (Mvecnew (Array, hc_num 1, hc_num m)) _ _).
       { eapply eval_vecnew_array with
@@ -252,11 +193,11 @@ Proof.
       exact Hnew.
     + eapply eval_let_body.
       eapply eval_let_unnamed.
-      * (* record it in the value table *)
+      *
         eapply hc_table_set with (arr := vals); try eassumption.
         eapply hc_eval_var.
       * eapply eval_let_unnamed.
-        -- (* flip the flag *)
+        --
            eapply hc_table_set with (arr := flags'); try eassumption.
            unfold hc_num.
            pose proof (to_Z_int_of_nat 1 hc_wb_1) as Hz1.
@@ -264,11 +205,6 @@ Proof.
            rewrite <- Hz1. eapply eval_num_int.
         -- eapply eval_let_body. eapply hc_eval_var.
 Qed.
-
-(** ** The eliminator picks the right branch
-
-    The tag stored in the interned cell selects branch [m] because case [j]
-    is [Intrange (j, j)] and the indices are small enough to survive [int]. *)
 
 Lemma hc_find_match `{Pointer} (brs : list (list Ident.t * Malfunction.t)) m nms br k :
   nth_error brs m = Some (nms, br) ->
@@ -279,13 +215,13 @@ Proof.
   revert m k. induction brs as [ | [nms0 b0] brs IH ]; intros m k Hnth Hwb.
   - destruct m; cbn in Hnth; discriminate.
   - destruct m as [ | m ]; cbn [mapi_rec find_match List.existsb].
-    + (* this branch *)
+    +
       cbn in Hnth. injection Hnth as <- <-.
       unfold hc_at, cond.
       rewrite Nat.add_0_r.
       rewrite to_Z_int_of_nat by lia.
       rewrite Z.leb_refl. reflexivity.
-    + (* a later branch: this case cannot match *)
+    +
       cbn in Hnth.
       assert (Hne : (Z.of_nat k <> Z.of_nat (k + S m))%Z) by lia.
       unfold hc_at, cond.
@@ -299,26 +235,12 @@ Proof.
       eapply IH; [ exact Hnth | lia ].
 Qed.
 
-(** ** The instantiation
-
-    One backend suffices: the *interned cells* are owned (so [wlek] keeps them
-    fixed, which is what [elim_hit] needs at future heaps), while the *tables*
-    are deliberately left outside the world, so writing to them disturbs
-    nobody. *)
-
-(* What this layer demands of the Malfunction global environment. *)
 Definition hc_globals_ok `{Heap} (fptr vptr : pointer)
     (globals : list (Ident.t * SemanticsSpec.value)) : Prop :=
   In (hc_flags, Vec (Array, fptr)) globals /\ In (hc_vals, Vec (Array, vptr)) globals.
 
 Definition hc_backend : Type := unit.
 Definition hc_vbackend : EWcbvEvalNamed.value -> hc_backend := fun _ => tt.
-
-(** ** A backend *transformer*
-
-    mypatcher's idiom ([cuci] in `LowerClightChar.v`): a custom backend owns
-    some types and *delegates* everything else to the layer below.  [mine] is
-    the inductive this layer manages. *)
 
 Definition hc_uci (mine : Kernames.inductive)
     (inner : Kernames.inductive -> list nat -> nat -> constr_impl)
@@ -330,7 +252,6 @@ Definition hc_uei (mine : Kernames.inductive)
     : Kernames.inductive -> list nat -> elim_impl :=
   fun i num_args => if i == mine then hc_elim else inner i num_args.
 
-(* No projections on an enumeration: pure delegation. *)
 Definition hc_upi (mine : Kernames.inductive)
     (inner : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl)
     : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl := inner.
@@ -338,13 +259,9 @@ Definition hc_upi (mine : Kernames.inductive)
 Section hashcons_inst.
   Context `{Heap}.
 
-  (* The two tables, fixed once.  [wf_world] has no access to the Malfunction
-     global environment, so their addresses are parameters here and the
-     instantiation ties them to [Sigma'] separately. *)
   Variable fptr vptr : pointer.
   Variable nctors : nat.
 
-  (* An interned representative of constructor [m]. *)
   Definition hc_rep (W : world hc_backend) (h : heap) (m : nat)
       (x : SemanticsSpec.value) : Prop :=
     exists ptr, x = Vec (Array, ptr)
@@ -358,7 +275,6 @@ Section hashcons_inst.
     | _ => True
     end.
 
-  (* Slot [m] is interned, and holds [x]. *)
   Definition hc_interned (W : world hc_backend) (h : heap) (m : nat)
       (x : SemanticsSpec.value) : Prop :=
     exists flags vals,
@@ -367,8 +283,6 @@ Section hashcons_inst.
       /\ nth m vals (fail "") = x
       /\ (m < List.length flags)%nat /\ (m < List.length vals)%nat.
 
-  (* The global invariant: both tables are present and consistent, they are
-     not owned by anyone, and every flagged slot holds a real representative. *)
   Context (HF : HeapFacts).
 
   Definition hc_wf_world (W : world hc_backend) (h : heap) : Prop :=
@@ -378,8 +292,7 @@ Section hashcons_inst.
       /\ fptr <> vptr
       /\ W fptr = None /\ W vptr = None
       /\ hf_alloc h fptr /\ hf_alloc h vptr
-      (* owned cells are allocated: this is what makes a [fresh] pointer
-         provably distinct from the tables and from earlier representatives *)
+
       /\ (forall q, W q = Some tt -> hf_alloc h q)
       /\ forall m, (m < nctors)%nat ->
            nth m flags (fail "") = value_Int (Int, 0%Z)
@@ -391,7 +304,6 @@ Section hashcons_layer.
   Context `{Heap}.
   Context (HFl : HeapFacts).
 
-  (* the inductive this layer owns, and the layer below *)
   Variable mine : Kernames.inductive.
   Variable inner_uci : Kernames.inductive -> list nat -> nat -> constr_impl.
   Variable inner_uei : Kernames.inductive -> list nat -> elim_impl.
@@ -401,18 +313,10 @@ Section hashcons_layer.
   Local Notation UEI := (hc_uei mine inner_uei).
   Local Notation UPI := (hc_upi mine inner_upi).
 
-  (* [inv] stays abstract, as in mypatcher: the layer only says what it must be
-     at the values *it* owns, and leaves the rest to whoever else. *)
   Variable inv : world hc_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
   Hypothesis inv_mine : forall W h m x,
       inv W h (vConstruct mine m []) x <-> hc_rep W h m x.
-
-(** ** [elim_hit] for an interned value
-
-    Eliminating reads the tag out of the cell and switches on it.  The cell is
-    owned by the backend, so [wlek] keeps it intact at every future heap --
-    which is exactly what [val_rel]'s guard quantifies over. *)
 
   Lemma hc_elim_hit (num_args : list nat) (m : nat)
       (ptr : pointer) (h : heap) (P : list SemanticsSpec.value -> Prop) :
@@ -439,12 +343,6 @@ Proof.
   - exact Hbr.
 Qed.
 
-(** ** The payoff: an interned pointer *is* a legitimate representation
-
-    Both of [vr_construct]'s guards are discharged from [wlek]: the world
-    extends, so the cell stays owned, and owned cells keep their contents, so
-    the tag is still readable at every future heap. *)
-
   Lemma hc_val_rel_constr (Sigma : EAst.global_declarations)
       (W : world hc_backend) (h : heap)
       (num_args : list nat) (m : nat) (ptr : pointer) :
@@ -467,13 +365,10 @@ Qed.
 
 End hashcons_layer.
 
-(** ** Framing across the three writes the cold path performs *)
-
 Section hashcons_frame.
   Context `{Heap}.
   Context (HF : HeapFacts).
 
-  (* [fresh] then three [update]s leave every other cell alone. *)
   Lemma hc_frame (h hA hB hC hD : heapGen SemanticsSpec.value)
       (ptr p1 p2 q : pointer) tag v1 v2 (ws : list SemanticsSpec.value) :
     fresh h ptr hA ->
@@ -490,7 +385,6 @@ Section hashcons_frame.
     eapply hf_fresh_deref; [ exact Hf | exact Hd ].
   Qed.
 
-  (* ... and only ever add to what is allocated. *)
   Lemma hc_frame_alloc (h hA hB hC hD : heapGen SemanticsSpec.value)
       (ptr p1 p2 q : pointer) tag v1 v2 :
     fresh h ptr hA ->
@@ -506,7 +400,6 @@ Section hashcons_frame.
     eapply hf_fresh_alloc; [ exact Hf | exact Ha ].
   Qed.
 
-  (* The freshly written cell survives the two table writes. *)
   Lemma hc_frame_new (h hA hB hC hD : heapGen SemanticsSpec.value)
       (ptr p1 p2 : pointer) tag v1 v2 :
     fresh h ptr hA ->
@@ -526,12 +419,6 @@ End hashcons_frame.
 Definition hc_backend_dec : forall k1 k2 : hc_backend, {k1 = k2} + {k1 <> k2}.
 Proof. intros [] []. now left. Defined.
 
-(** ** [uci_correct] for the hash-consed constructors
-
-    The whole point: the cold path *mutates the heap* and still delivers
-    [wpres].  It can, because the tables are outside the world, so [wlek] never
-    saw them; and the cell it allocates is fresh, so it was owned by nobody. *)
-
 Section hashcons_correct.
   Context `{Heap}.
   Context (HF : HeapFacts).
@@ -539,7 +426,6 @@ Section hashcons_correct.
   Variable nctors : nat.
   Variable Sigma : EAst.global_declarations.
 
-  (* the layer's parameters, as in [hashcons_layer] *)
   Variable mine : Kernames.inductive.
   Variable inner_uci : Kernames.inductive -> list nat -> nat -> constr_impl.
   Variable inner_uei : Kernames.inductive -> list nat -> elim_impl.
@@ -580,7 +466,7 @@ Section hashcons_correct.
     assert (Hmf : (m < List.length flags)%nat) by (rewrite Hlf; exact Hm).
     assert (Hmv : (m < List.length vals)%nat) by (rewrite Hlv; exact Hm).
     destruct (Hslots m Hm) as [Hzero | [Hone Hrep]].
-    - (* ---------- cold path: allocate, record, flip ---------- *)
+    -
       destruct (hf_fresh_exists h Hroom) as (ptr & hA & Hfresh).
       pose proof (hf_fresh_new _ _ _ Hfresh) as Hnew.
       assert (Hpf : ptr <> fptr) by (intros ->; exact (Hnew Hafg)).
@@ -597,7 +483,7 @@ Section hashcons_correct.
         eapply hf_fresh_deref; [ exact Hfresh | exact Hdf ]. }
       destruct (hf_update_exists hC fptr (List.set flags m (value_Int (Int, 1%Z))))
         as (hD & HuC).
-      (* the extended world *)
+
       pose (W' := fun q => if hf_ptr_dec q ptr then Some tt else W q).
       assert (Hwptr : W ptr = None).
       { destruct (W ptr) as [ [] | ] eqn:E; [ | reflexivity ].
@@ -605,7 +491,7 @@ Section hashcons_correct.
       assert (Hext : wext W W').
       { intros q k Hq. unfold W'. destruct (hf_ptr_dec q ptr) as [-> | _];
           [ congruence | exact Hq ]. }
-      (* owned cells are untouched by all three writes *)
+
       assert (Hkeep : forall q, W q = Some tt -> q <> ptr /\ q <> vptr /\ q <> fptr).
       { intros q Hq. repeat split; intros ->; congruence. }
       assert (Hwlek : wlek tt W h W' hD).
@@ -673,7 +559,7 @@ Section hashcons_correct.
         * now rewrite List.nth_set_same.
         * now rewrite List.length_set.
         * now rewrite List.length_set.
-    - (* ---------- hot path: read the table, heap untouched ---------- *)
+    -
       destruct Hrep as (ptr & Hx & Hoptr & Hdptr).
       exists W, h, (nth m vals (fail "")).
       split; [ | split; [ apply wpres_refl | split; [ exact Hwf' | split ] ] ].
@@ -681,11 +567,6 @@ Section hashcons_correct.
       + rewrite Hx. eapply hc_val_rel_constr; eassumption.
       + exists flags, vals. repeat split; assumption.
   Qed.
-  (** ** Interning really shares
-
-      Two calls at the same tag return the *identical* value, and the second
-      one does not touch the heap.  This is the property hash-consing exists
-      for, and it falls out of [hc_interned] + [hc_constr_hit]. *)
 
   Corollary hc_shares
       (globals : list (Ident.t * SemanticsSpec.value))
@@ -714,19 +595,10 @@ Section hashcons_correct.
     - rewrite <- Hvx. eapply hc_constr_hit; eassumption.
   Qed.
 
-  (** ** Composition: own [mine], delegate the rest
-
-      mypatcher's [cuci_correct] (`LowerClightChar.v`): case on whether the
-      inductive is ours; if not, hand the *already proved* inner obligation
-      back unchanged.  The default backend's proof is never re-run. *)
-
-  (* [mine] is an enumeration: every constructor is nullary, and there are at
-     most [nctors] of them. *)
   Hypothesis mine_nullary : forall num_args k n,
     lookup_constructor_args Sigma mine = Some num_args ->
     nth_error num_args k = Some n -> n = 0%nat /\ (k < nctors)%nat.
 
-  (* The PoC assumes allocation never fails. *)
   Hypothesis hf_room_all : forall h : heapGen SemanticsSpec.value, hf_room h.
 
   Hypothesis nctors_wb : (Z.of_nat nctors < Malfunction.Int63.wB)%Z.
@@ -771,7 +643,7 @@ Section hashcons_correct.
     intros globals locals i num_args m args es W h Wn hn xs cn
            Hgo Hlk Hcn Hcnle Hfull Hwb Hml Hes Hp Hww Hrel Hwfargs.
     destruct (eqb_spec i mine) as [-> | Hne].
-    - (* ours *)
+    -
       destruct (mine_nullary _ _ _ Hlk Hcn) as [-> Hmn].
       assert (args = [])
         by (destruct args; [ reflexivity | exfalso; cbn in Hcnle; inversion Hcnle ]).
@@ -788,7 +660,7 @@ Section hashcons_correct.
         as (W' & h' & x & Hev & Hp' & Hwf' & Hrel' & _).
       exists W', h', x. split; [ | split; [ exact Hp' | split; [ exact Hwf' | exact Hrel' ] ] ].
       unfold hc_uci in Hev |- *. exact Hev.
-    - (* someone else's *)
+    -
       unfold hc_uci.
       destruct (eqb_spec i mine) as [Hc | _]; [ now destruct (Hne Hc) | ].
       exact (inner_uci_correct globals locals i num_args m args es W h Wn hn xs cn

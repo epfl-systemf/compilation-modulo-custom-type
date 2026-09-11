@@ -25,7 +25,6 @@ Definition to_primitive `{Heap} (v : EPrimitive.prim_val EWcbvEvalNamed.value) :
     | EPrimitive.primArrayModel a =>  value_Int (Malfunction.Int , Malfunction.Int63.to_Z (int_of_nat 0))
     end.
 
-
 From Stdlib Require Import FunctionalExtensionality.
 
 Lemma to_string_of_string s :
@@ -334,14 +333,12 @@ Proof.
     + cbn. eapply IHn. lia.
 Qed.
 
-
 Lemma wB_200 : (Z.of_nat 200 < Malfunction.Int63.wB)%Z.
 Proof.
   lazy. reflexivity.
 Qed.
 
 Opaque Malfunction.Int63.wB PArray.max_length.
-
 
 (* We disable primitive arrays and fix/cofix for correctness. *)
 Definition extraction_env_flags_mlf :=
@@ -372,7 +369,6 @@ Definition extraction_env_flags_mlf :=
   EWellformed.has_cstr_params := false;
   EWellformed.term_switches := nolazy_array_term_flags;
   EWellformed.cstr_as_blocks := true |}.
-
 
 Definition mlf_named_flags := EWcbvEvalNamed.switch_env_flags_to_named extraction_env_flags_mlf.
 
@@ -479,7 +475,6 @@ Proof.
       intros ?. rewrite !in_app_iff. intros [ ] ; eauto.
 Qed.
 
-
 Lemma filter_first_lt (i : nat) (p : nat -> bool) (n : nat) l2 :
     i < n -> #|filter p (firstn i l2)| <= #|filter p (firstn n l2)|.
 Proof.
@@ -492,7 +487,6 @@ Proof.
       eapply le_n_S. eapply  IHl2. lia.
       eapply IHl2. lia.
 Qed.
-
 
 Lemma Mapply_eval_fail `{Heap} globals locals
     (e e2 : Malfunction.t) (v2 : SemanticsSpec.value)
@@ -542,7 +536,6 @@ Proof.
   - destruct H1 as [? ?]. rewrite H2. cbn; eauto.
 Qed.
 
-
 Definition heap_incr `{Heap} (h h' : heap) : Prop :=
   forall ptr vs, deref h ptr vs -> deref h' ptr vs.
 
@@ -552,12 +545,6 @@ Proof. now intros ptr vs. Qed.
 Lemma heap_incr_trans `{Heap} h1 h2 h3 :
   heap_incr h1 h2 -> heap_incr h2 h3 -> heap_incr h1 h3.
 Proof. intros H1 H2 ptr vs Hd. now apply H2, H1. Qed.
-
-(* Worlds.  [heap_incr] above is mypatcher's [mem_incr]: it forbids disturbing
-   any existing cell, so it only admits backends that allocate.  A world is an
-   ownership map from pointers to backends, and [wlek k] — mypatcher's [wlek],
-   its [Mem.unchanged_on (fun b _ => W b = Some k)] — only promises to leave the
-   cells owned by backend [k] alone.  Everything else may be *mutated*. *)
 
 Definition world `{Pointer} (backend : Type) := pointer -> option backend.
 
@@ -748,7 +735,6 @@ Proof.
   rewrite <- (forall2_nNamed_map _ _ Hf). now rewrite map_map.
 Qed.
 
-
 Lemma add_self_not_in `{Heap} nms self bodies G y :
   ~ In y nms ->
   Malfunction.Ident.Map.find y
@@ -765,7 +751,6 @@ Proof.
   - apply IH. intros Hc. apply Hnin. now right.
 Qed.
 
-
 Lemma find_none_not_in (l : list Malfunction.Ident.t) (vs : list EWcbvEvalNamed.value) y :
   List.length l = List.length vs ->
   find (fun x => y == fst x) (map2 pair l vs) = None ->
@@ -779,7 +764,6 @@ Proof.
   eapply (IH vs); [ lia | exact Hf | exact Hin ].
 Qed.
 
-
 Lemma nth_of_nth_error {A} (l : list A) n (x d : A) :
   nth_error l n = Some x -> nth n l d = x.
 Proof.
@@ -787,7 +771,6 @@ Proof.
   - now intros [= ->].
   - apply IH.
 Qed.
-
 
 Fixpoint nolazy (t : EAst.term) : bool :=
   match t with
@@ -854,7 +837,6 @@ Proof.
   constructor; [ now constructor | exact IH ].
 Qed.
 
-
 Lemma nolazy_constr_args i m args :
   nolazy_value (vConstruct i m args) -> Forall nolazy_value args.
 Proof. intros Hv. now inversion Hv. Qed.
@@ -875,12 +857,6 @@ Definition wf_env_val (Sigma : EAst.global_declarations)
 
 Definition wf_globals (Sigma : EAst.global_declarations) : Prop :=
   EWellformed.wf_glob (efl := mlf_named_flags) Sigma.
-
-(* The malfunction flags set [has_tLazy_Force := false], so well-formedness
-   already rules out [tLazy]/[tForce] syntactically.  These four bridges turn
-   the three [nolazy] hypotheses of [forward_sim] into consequences of the
-   well-formedness hypotheses it already takes, which is what lets the
-   framework route avoid [unsupported_lazy] and [unsupported_force]. *)
 
 Lemma wellformed_nolazy Sigma k s :
   EWellformed.wellformed (efl := mlf_named_flags) Sigma k s -> nolazy s.
@@ -1099,16 +1075,11 @@ Proof.
   constructor; [ eapply eval_wf; eassumption | now apply IHHa ].
 Qed.
 
-(* [wf_value] records the constructor's arity, so a well-formed constructor
-   value is fully applied.  This is what [uci_correct]'s full-application
-   hypothesis is discharged from. *)
 Lemma wf_value_nth Sigma i m args num_args :
   wf_value Sigma (EWcbvEvalNamed.vConstruct i m args) ->
   lookup_constructor_args Sigma i = Some num_args ->
   nth_error num_args m = Some (List.length args).
 Proof. intros Hw Hlk. inversion Hw; subst. congruence. Qed.
-
-
 
 Lemma eval_nolazy Sigma Gamma s t :
   nolazy_globals Sigma ->
@@ -1165,8 +1136,7 @@ Section Correctness.
   Variable uci : Kernames.inductive -> list nat -> nat -> constr_impl.
   Variable uei : Kernames.inductive -> list nat -> elim_impl.
   Variable upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
-  (* The abstract type of backends, and the backend owning a given source
-     value, exactly as mypatcher's [Variable backend: Type] / [vbackend]. *)
+
   Variable backend : Type.
   Variable vbackend : EWcbvEvalNamed.value -> backend.
   Variable inv : world backend -> heap -> EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
@@ -1174,10 +1144,7 @@ Section Correctness.
   Definition elim_hit (i : Kernames.inductive) (num_args : list nat) (m n : nat)
       (h : heap) (x : SemanticsSpec.value) (P : list SemanticsSpec.value -> Prop) : Prop :=
     forall globals locals discr brs nms br,
-      (* The eliminator is handed a *variable*, never the scrutinee expression:
-         [compile]'s [tCase] binds it with an [Mlet] first.  So [discr] may be
-         re-read at any heap, which is what lets [uei] mention it once per
-         field without re-running the scrutinee. *)
+
       (forall hx, SemanticsSpec.eval globals locals hx discr hx x) ->
       nth_error brs m = Some (nms, br) ->
       List.length nms = n ->
@@ -1191,9 +1158,6 @@ Section Correctness.
           SemanticsSpec.eval globals (Mcase.add_multiple nms ws locals) h br h' v ->
           SemanticsSpec.eval globals locals h (uei i num_args discr brs) h' v.
 
-  (* Both directions, but only at names in the image of [mangle].  The second
-     conjunct is what pins [G] to be the compiled environment; it survives the
-     compiler's own binders because [discr_ident] is not a mangled name. *)
   Definition env_rel (R : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop)
       (env : list (Kernames.ident * EWcbvEvalNamed.value))
       (G : @Malfunction.Ident.Map.t SemanticsSpec.value) : Prop :=
@@ -1201,12 +1165,6 @@ Section Correctness.
     /\ (forall y, lookup env y = None ->
           Malfunction.Ident.Map.find (mangle y) G = fail "notfound").
 
-  (* Closures are described observationally, in mypatcher's [apply_hit] style
-     (LowerClightCorrect.v's [vr_thunk]): instead of pinning [x] to a [Func]
-     literal we say what applying it does.  Nothing else can: a closure built
-     under the scrutinee binder carries [add discr_ident xd G] where one built
-     outside carries [G], and the two are extensionally different maps even
-     though they behave identically on every name the body can mention. *)
   Definition apply_hit (na : Kernames.ident) (b : EAst.term)
       (G : @Malfunction.Ident.Map.t SemanticsSpec.value)
       (x : SemanticsSpec.value) : Prop :=
@@ -1278,9 +1236,7 @@ Section Correctness.
          elim_hit i num_args m (List.length args) h' x (Forall2 (val_rel W' h') args)) ->
       val_rel W h (vConstruct i m args) x
   | vr_clos W h na b env G x :
-      (* [isFunction] is the shape constraint mypatcher's [vr_thunk] spells as
-         [val_casted x tvalp]: the representation is free, but it must still be
-         recognisable as a function. *)
+
       SemanticsSpec.isFunction x = true ->
       env_rel (val_rel W h) env G ->
       apply_hit na b G x ->
@@ -1292,8 +1248,6 @@ Section Correctness.
       val_rel W h (vRecClos mfix idx env) x
   | vr_prim W h v : val_rel W h (vPrim v) (to_primitive v).
 
-  (* mypatcher's [wpres]: the world extends and every related pair survives.
-     This replaces [heap_incr] as the notion of an acceptable step. *)
   Definition wpres (W : world backend) (h : heap) (W' : world backend) (h' : heap) : Prop :=
     wext W W' /\ forall v x, val_rel W h v x -> val_rel W' h' v x.
 
@@ -1488,40 +1442,22 @@ Section Correctness.
       rtoProp. destruct b; cbn in *; try discriminate; f_equal; [ now simp compile | now apply IH ].
   Qed.
 
-  (* mypatcher's [wf_world] (LowerClightCorrect.v:137): the global invariant a
-     backend maintains about the heap -- e.g. "the hash-cons tables agree and
-     every set slot holds a well-formed interned value".  [inv] cannot express
-     that: it is indexed by a value, so it says nothing before the first value
-     of that backend exists.  Threaded like mypatcher's: assumed on entry to
-     every obligation, re-established on exit, beside [wpres] rather than
-     inside it. *)
   Variable wf_world : world backend -> heap -> Prop.
 
-  (* What a backend demands of the Malfunction global environment -- e.g. "the
-     hash-cons tables are there".  mypatcher gets this for free by fixing [ge]
-     as a section variable; ours quantifies [globals], so it needs a hook. *)
   Variable globals_ok : list (Malfunction.Ident.t * SemanticsSpec.value) -> Prop.
 
   Hypothesis uci_correct :
     forall globals locals i num_args m args es W h Wn hn xs cn,
       globals_ok globals ->
       lookup_constructor_args Sigma i = Some num_args ->
-      (* the arity of constructor [m], as [eval_construct_block] reports it.
-         A layer that owns an all-nullary type reads [args = []] off this. *)
+
       nth_error num_args m = Some cn ->
       (List.length args <= cn)%nat ->
-      (* Full application.  The source term's own wellformedness forces it
-         ([cstr_as_blocks] checks [p + a == #|block_args|], EWellformed.v:147),
-         and a layer that inspects its arguments needs it: a two-field
-         constructor has no representation with one field.  Layers that ignore
-         their arguments -- anything all-nullary -- simply do not use this. *)
+
       nth_error num_args m = Some (List.length args) ->
       List.length num_args < BinInt.Z.to_nat Malfunction.Int63.wB ->
       List.length args < int_to_nat PArray.max_length ->
-      (* Unlike mypatcher, [uci] is handed the argument *terms*, not temporaries
-         holding their values, so the arguments are evaluated by the code [uci]
-         emits.  They run left to right, carrying (W,h) to (Wn,hn); [uci]'s own
-         work starts from there. *)
+
       Forall2_acc (SemanticsSpec.eval globals locals) h es hn xs ->
       wpres W h Wn hn ->
       wf_world Wn hn ->
@@ -1563,10 +1499,6 @@ Section Correctness.
     forall W2 h2, wlek k W' h' W2 h2 -> P W2 h2.
   Proof. intros HP Hw W2 h2 H2. apply HP. eapply wlek_trans; eassumption. Qed.
 
-  (* mypatcher's [wpres_step].  This is what makes [wpres] dischargeable by a
-     backend that *mutates*: leave the other backends' cells alone -- automatic
-     if you only touch your own -- and re-establish the guarantees of your own
-     values.  Read without it, [wpres] looks like "nothing may change". *)
   Lemma wpres_step (k : backend) W h W' h' :
     wext W W' ->
     (forall k0, k0 <> k -> wlek k0 W h W' h') ->
@@ -1657,7 +1589,7 @@ Section Correctness.
     - destruct brs.
       + erewrite compile_equation_11 in Ht'. inversion Ht'.
       + erewrite compile_equation_12 in Ht'.
-        (* the scrutinee binder makes this an [Mlet], never a nullary [Mapply] *)
+
         destruct lookup_constructor_args; inversion Ht'.
     - destruct p. erewrite compile_equation_13 in Ht'.
       unfold compile_unfold_clause_11 in Ht'.
@@ -1667,9 +1599,6 @@ Section Correctness.
 
   Local Notation VR := val_rel.
 
-  (* Adding the compiler's own binder cannot disturb [env_rel]: source names
-     reach the target only through [mangle], and [discr_ident] is outside its
-     image.  This is what replaces mypatcher's generator-based freshness. *)
   Lemma env_rel_add_discr R Gamma G x :
     env_rel R Gamma G ->
     env_rel R Gamma (Malfunction.Ident.Map.add discr_ident x G).
@@ -1726,8 +1655,7 @@ Section Correctness.
     intros Hextr HG HS Hgo Hglob Hs Hnl Hwfg Hwfs Hwfe Hww Heval.
     revert Gamma' W h HG HS Hs Hnl Hwfs Hwfe Hww.
     induction Heval; intros Gamma_ W h HG HS Hs Hnl Hwfs Hwfe Hww;
-      (* keep the term's wellformedness intact: [uci_correct]'s
-         full-application hypothesis is read off it via [eval_wf] *)
+
       pose proof Hwfs as Hwfs0;
       cbn in Hs, Hwfs; rtoProp; simp compile; try rewrite <- !compile_equation_1.
     1: {
@@ -1786,8 +1714,7 @@ Section Correctness.
       pose proof (Hml _ _ Ecd) as Hcb.
       assert (Hlen : List.length args' = List.length args).
       { pose proof a as a2. eapply EPrimitive.All2_Set_All2, All2_length in a2. now symmetry. }
-      (* The arguments run left to right, each moving the world; [Forall2_acc]
-         records the chain and [wpres] carries the earlier relations forward. *)
+
       assert (Hargs : exists xs Wn hn,
                 Forall2_acc (SemanticsSpec.eval Sigma' Gamma_) h
                         (map (compile Sigma uci uei upi) args) hn xs /\
@@ -1874,7 +1801,7 @@ Section Correctness.
       destruct brs as [ | br0 brs0 ]; [ destruct c; discriminate e1 | ].
       simp compile. cbn [fst].
       rewrite Elo'. rewrite MRList.map_InP_spec.
-      (* the scrutinee is now bound first, so the eliminator sees a variable *)
+
       edestruct (Hhit Sigma' (Malfunction.Ident.Map.add discr_ident xd Gamma_)
                    (Malfunction.Mvar discr_ident)
                    (map (fun b => (rev_map (fun nm => mangle (BasicAst.string_of_name nm)) (fst b),
@@ -2050,9 +1977,6 @@ Section Correctness.
     all: cbn in Hs; discriminate Hs.
   Qed.
 
-  (* Same statement, but the three [nolazy] side conditions are discharged from
-     the well-formedness hypotheses via the bridges above.  This is the form the
-     pipeline actually uses. *)
   Lemma forward_sim_wf Sigma' s t Gamma Gamma' W h :
     (forall i mb ob, EGlobalEnv.lookup_inductive Sigma i = Some (mb, ob) ->
        List.length ob.(EAst.ind_ctors) < BinInt.Z.to_nat Malfunction.Int63.wB /\
@@ -2075,6 +1999,5 @@ Section Correctness.
     - eapply wellformed_nolazy; eassumption.
     - now eapply wf_env_val_nolazy.
   Qed.
-
 
 End Correctness.

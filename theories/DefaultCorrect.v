@@ -14,7 +14,6 @@ From Malfunction Require Import CompileDefault CompileCorrect.
 
 Opaque Malfunction.Int63.wB PArray.max_length.
 
-
 Fixpoint compile_value `{Heap} (Σ : EAst.global_declarations) (s : EWcbvEvalNamed.value) : SemanticsSpec.value :=
   match s with
   | vClos na b env => Func ((fun x => match lookup (map (fun '(x,v) => (mangle x, compile_value Σ v)) env) x with Some v => v | None => fail "notfound" end), mangle na, compile Σ uci uei upi b)
@@ -56,7 +55,6 @@ Axiom unsupported_arrays : forall `{Heap} Σ Σ' Γ Γ_ h a p',
 
 Definition malfunction_env_prop `{Heap} Σ Σ' :=
   forall c decl body v, EGlobalEnv.declared_constant Σ c decl -> EAst.cst_body decl = Some body -> EWcbvEvalNamed.eval Σ [] body v -> In ((Kernames.string_of_kername c), compile_value Σ v) Σ'.
-
 
 Lemma force_lambda_id Σ t :
   EAst.isLambda t ->
@@ -288,9 +286,7 @@ Proof.
       replace (#|l'| + S n) with (S (#|l'| + n)) by lia. eauto.
   - destruct p as [? []]; simp compile; eauto.
     depelim X. specialize (e eq_refl). now cbn in Hwf.
-    (*f_equal. f_equal. rewrite !map_InP_spec; cbn.
-    subst a' a1; cbn in *. apply andb_and in Hwf as []. cbn in *. f_equal; eauto.
-    f_equal. eapply e; tea.*)
+
   - f_equal; rtoProp; intuition eauto.
   - f_equal; rtoProp; intuition eauto.
 Qed.
@@ -310,7 +306,6 @@ Proof.
     destruct lookup_record_projs; inversion Ht'.
   - destruct prim as [? []]; simp compile in Ht'; congruence.
 Qed.
-
 
 Local Open Scope bs.
 
@@ -357,7 +352,6 @@ Proof.
     [ eapply val_rel_compile_value; eassumption | now apply IHForall2 ].
 Qed.
 
-
 Lemma uci_wf_default i num_args m es t' :
   uci i num_args m es <> Malfunction.Mapply (t', []).
 Proof. unfold uci. destruct es; congruence. Qed.
@@ -403,8 +397,6 @@ Proof.
   etransitivity; [ eapply filter_length | now rewrite length_firstn; lia ].
 Qed.
 
-(* [dbackend] is [unit], so every value is owned by the single backend [tt]
-   and [wlek tt] already gives back everything [wpres] asks for. *)
 Definition dbackend_dec : forall k1 k2 : dbackend, {k1 = k2} + {k1 <> k2}.
 Proof. intros [] []. now left. Defined.
 
@@ -476,7 +468,7 @@ Lemma uci_correct_default `{Heap} Sigma :
     lookup_constructor_args Sigma i = Some num_args ->
     nth_error num_args m = Some cn ->
     (List.length args <= cn)%nat ->
-    (* full application; the default representation does not need it *)
+
     nth_error num_args m = Some (List.length args) ->
     List.length num_args < BinInt.Z.to_nat Malfunction.Int63.wB ->
     List.length args < int_to_nat PArray.max_length ->

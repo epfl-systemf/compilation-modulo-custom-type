@@ -1,7 +1,3 @@
-(** * Demos for the hash-consing backends.
-
-    What each one emits, then three runs on a concrete heap. *)
-
 Set Warnings "-masking-absolute-name".
 From Stdlib Require Import List Strings.String ZArith Lia.
 Require Import CeresBS.CeresFormat.
@@ -18,23 +14,12 @@ From MetaRocq.Utils Require Import utils.
 From Equations Require Import Equations.
 Import ListNotations.
 
-(* printed output is [String.string]; the rest of the file is [bs] *)
 Open Scope string_scope.
 
 Definition show (t : Malfunction.t) : String.string :=
   bytestring.String.to_string (string_of_sexp (to_sexp_t t)).
 
-(** ** What the backends emit *)
-
 Compute show (hc_constr 3).
-(*
-  (switch (load $def_$hc_flags 3)
-    ((0 0) (let ($$hc_new (makevec 1 3))
-             (let (_ (store $def_$hc_vals 3 $$hc_new))
-                  (_ (store $def_$hc_flags 3 1))
-               $$hc_new)))
-    ((1 1) (load $def_$hc_vals 3)))
-*)
 
 Definition demo_brs : list (list Ident.t * Malfunction.t) :=
   [ ([], Mnum (numconst_Int (int_of_nat 10)))
@@ -42,16 +27,9 @@ Definition demo_brs : list (list Ident.t * Malfunction.t) :=
   ; ([], Mnum (numconst_Int (int_of_nat 30))) ].
 
 Compute show (hc_elim (Mvar discr_ident) demo_brs).
-(*
-  (switch (load $$discr 0) ((0 0) 10) ((1 1) 20) ((2 2) 30))
-*)
-
-(** Two calls at the same tag return the identical value. *)
 
 About hc_shares.
 Print Assumptions hc_shares.
-
-(** [t = Done | Pair of (t * t)]. *)
 
 Compute show (hr_constr 16 0 []).
 Compute show (hr_constr 16 1 [Mvar "a"%bs; Mvar "b"%bs]).
@@ -59,18 +37,10 @@ Compute show (hr_elim (Mvar discr_ident)
                 [ ([], Mnum (numconst_Int (int_of_nat 99)))
                 ; (["l"%bs; "r"%bs], Mvar "l"%bs) ]).
 
-(** [u = B of bool | Pair of (u * u)]: [B] switches on the inner backend's
-    representation, used only as a table index. *)
-
 Compute show (hb_constr 16 0 [Mvar "b"%bs]).
 Compute show (hb_elim (Mvar discr_ident)
                 [ (["p"%bs], Mvar "p"%bs)
                 ; (["l"%bs; "r"%bs], Mvar "l"%bs) ]).
-
-(** * Source program, compiled, with the correctness theorem applied
-
-    The simplest hash-consing backend: an all-nullary enumeration, from
-    [Hashcons.v].  Everything the *inner* backend owes is a hypothesis. *)
 
 Local Existing Instance CanonicalPointer.
 Local Existing Instance CanonicalHeapFixed.
@@ -86,7 +56,6 @@ Definition mk_ind (nm : ident) (ars : list nat) : one_inductive_body :=
 Definition kn_c : kername := (MPfile ["Demo"], "colour").
 Definition ind_c : inductive := {| inductive_mind := kn_c; inductive_ind := 0 |}.
 
-(* [colour = Red | Green | Blue] *)
 Definition c_Sigma : global_declarations :=
   [ (kn_c, InductiveDecl {| ind_finite := Finite; ind_npars := 0;
                             ind_bodies := [mk_ind "colour" [0; 0; 0]] |}) ].
@@ -126,7 +95,6 @@ Section Correct.
   Hypothesis Hml : (1 <= int_to_nat PArray.max_length)%nat.
   Hypothesis hf_room_all : forall h : heapGen SemanticsSpec.value, hf_room h.
 
-  (* what the inner backend owes *)
   Hypothesis inner_uci_correct :
     forall globals locals i num_args m args es W h Wn hn xs cn,
       i <> ind_c -> GO globals ->
@@ -178,7 +146,7 @@ Section Correct.
     intros HG HS Hgo Hww.
     unfold c_term.
     eapply forward_sim; try eassumption.
-    - (* the layer's obligation, given the inner backend's *)
+    -
       eapply hc_uci_correct; try eassumption.
       + intros W0 h0 m x. split; trivial.
       + intros na k n Hlk Hn.
@@ -188,11 +156,11 @@ Section Correct.
         1-3: inversion Hn; subst; (split; [ reflexivity | repeat constructor ]).
         destruct k; cbn in Hn; discriminate.
       + apply hc_small; repeat constructor.
-    - (* shape of the emitted constructor *)
+    -
       intros i num_args m es t'. unfold c_uci, hc_uci.
       destruct (i == ind_c); [ apply hc_constr_wf | apply uci_wf_default ].
     - apply upi_wf_default.
-    - (* arities fit *)
+    -
       intros i mb ob Hlk.
       unfold c_Sigma, EGlobalEnv.lookup_inductive,
              EGlobalEnv.lookup_minductive in Hlk.

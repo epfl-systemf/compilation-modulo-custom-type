@@ -175,18 +175,12 @@ Fixpoint compile_value_mf_aux `{Pointer} Σb (t : EAst.term) : SemanticsSpec.val
 Definition compile_value_mf' `{Pointer} Σ Σb t :=
   compile_value_mf_aux Σb (compile_value_box (PCUICExpandLets.trans_global_env Σ) t []).
 
-
 Fixpoint eval_fo (t: EAst.term) : EWcbvEvalNamed.value :=
   match t with
     | EAst.tConstruct ind c args => vConstruct ind c (map eval_fo args)
     | _ => vClos "" (EAst.tVar "error") []
   end.
 
-(* [compile_value] only pins a target value when no closure is involved
-   ([no_clos_deep]).  A first-order block reaches [eval_fo] as nested
-   [vConstruct]s, so that side condition is discharged wherever the pipeline
-   theorem needs it.  The environment argument of [firstorder_evalue_block] is
-   irrelevant here -- only its shape matters. *)
 Lemma no_clos_deep_eval_fo Sigma X :
   firstorder_evalue_block Sigma X -> no_clos_deep (eval_fo X).
 Proof.
@@ -196,7 +190,6 @@ Proof.
   apply in_map_iff in Hx as (y & <- & Hy).
   rewrite Forall_forall in IH. now apply IH.
 Qed.
-
 
 Section compile_value_mf.
 
@@ -222,7 +215,6 @@ Section compile_value_mf.
   Variable noParam : forall i mdecl, lookup_env Σ i = Some (InductiveDecl mdecl) -> ind_npars mdecl = 0.
 
   Variable Normalisation : forall Σ0 : global_env_ext, wf_ext Σ0 -> NormalizationIn Σ0.
-
 
   Lemma compile_value_eval_fo_repr {Henvflags:EWellformed.EEnvFlags} :
     PCUICFirstorder.firstorder_value Σ [] t ->
@@ -281,7 +273,6 @@ Section compile_value_mf.
     - eapply p0; eauto.
     - eapply IHAll; eauto.
   Qed.
-
 
   Lemma verified_named_erasure_pipeline_lookup_env_in kn
   (efl := EInlineProjections.switch_no_params all_env_flags)  {has_rel : has_tRel} {has_box : has_tBox}
@@ -408,7 +399,6 @@ Section malfunction_pipeline_theorem.
     epose proof (correctness _ _ H4). cbn in H5. now destruct H4.
   Qed.
 
-
   Lemma verified_malfunction_pipeline_compat p (efl := extraction_env_flags_mlf)
     : firstorder_evalue_block Σ_v p -> compile_value Σ_t' (eval_fo p) = compile_value Σ_v (eval_fo p).
   Proof.
@@ -524,10 +514,6 @@ Section malfunction_pipeline_theorem.
       now rewrite Hname_obs in Hname_eval.
   Qed.
 
-  (* The general theorem: no first-orderness anywhere.  [compile_value_mf] is
-     replaced by [dval_rel], which is total, so this says something for every
-     program -- closures included.  [verified_malfunction_pipeline_theorem] is
-     this plus the reveal at first-order values. *)
   Lemma verified_named_erasure_pipeline_fo :
     firstorder_evalue_block Σ_v (compile_value_box (PCUICExpandLets.trans_global_env Σ) v []).
   Proof.
@@ -785,13 +771,6 @@ Section malfunction_pipeline_wellformed.
 
 End malfunction_pipeline_wellformed.
 
-(* ------------------------------------------------------------------ *)
-(* The general theorem, at an arbitrary type.  No first-orderness       *)
-(* anywhere: [compile_value_mf] is replaced by [dval_rel], which is     *)
-(* total, so this says something for every program, closures included.  *)
-(* It lives in its own section because the one above fixes [typing] at  *)
-(* an inductive type.                                                   *)
-(* ------------------------------------------------------------------ *)
 Section malfunction_pipeline_general.
 
   Variable HP : Pointer.

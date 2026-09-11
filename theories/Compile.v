@@ -46,16 +46,8 @@ Definition blocks_until i (num_args : list nat) :=
 Definition nonblocks_until i num_args :=
     #| filter (fun x => match x with 0 => true | _ => false end) (firstn i num_args)|.
 
-(* The name the compiler binds a case scrutinee to before handing it to the
-   eliminator.  "$discr" is not a well-formed Rocq identifier, so it cannot
-   clash with a compiled binder. *)
 Definition discr_ident : Ident.t := "$discr".
 
-(* Source names are injected into a reserved prefix.  Every identifier the
-   compiler introduces on its own -- [discr_ident], "empty_match",
-   "__expanded" -- then lies outside the image of [mangle], so it is fresh by
-   construction rather than by hypothesis.  This is what mypatcher gets from
-   its generator; we have no generator, so we get it from an injection. *)
 Definition mangle (na : Ident.t) : Ident.t := String.append "v_" na.
 Arguments mangle : simpl never.
 
@@ -180,8 +172,7 @@ Section Compile.
       | tCase i mch brs =>
         match lookup_constructor_args Σ (fst i) with
         | Some num_args =>
-            (* bind the scrutinee once: the eliminator receives a variable, so
-               it may mention it as often as it likes without re-evaluating *)
+
             Mlet ([Named (discr_ident, compile mch)],
                   user_elim_impl (fst i) num_args (Mvar discr_ident) (map_InP brs (fun br H => (rev_map (fun nm => mangle (BasicAst.string_of_name nm)) (fst br), compile (snd br)))))
        | None => Mstring "error: inductive not found"
