@@ -115,18 +115,14 @@ Section Correct.
   Context `{Heap}.
   Context (HF : HeapFacts).
   Variable fptr vptr : pointer.
-  Variable inv : world hc_backend -> heap -> EWcbvEvalNamed.value ->
-                 SemanticsSpec.value -> Prop.
-
+  Local Notation INV := hc_inv.
   Local Notation VR :=
-    (val_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend inv).
+    (val_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV).
   Local Notation WP :=
-    (wpres c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend inv).
+    (wpres c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV).
   Local Notation WF := (hc_wf_world fptr vptr 3 HF).
   Local Notation GO := (hc_globals_ok fptr vptr).
 
-  Hypothesis inv_mine : forall W h m x,
-    inv W h (vConstruct ind_c m []) x <-> hc_rep W h m x.
   Hypothesis Hml : (1 <= int_to_nat PArray.max_length)%nat.
   Hypothesis hf_room_all : forall h : heapGen SemanticsSpec.value, hf_room h.
 
@@ -147,13 +143,7 @@ Section Correct.
       exists W' h' x,
         SemanticsSpec.eval globals locals h (uci i num_args m es) h' x /\
         WP Wn hn W' h' /\ WF W' h' /\ VR W' h' (vConstruct i m args) x.
-  Hypothesis inner_uci_wf :
-    forall i num_args m es t', uci i num_args m es <> Malfunction.Mapply (t', []).
-  Hypothesis inner_uei_wf :
-    forall i num_args discr brs t',
-      uei i num_args discr brs <> Malfunction.Mapply (t', []).
-  Hypothesis upi_wf :
-    forall i args nargs e t', c_upi i args nargs e <> Malfunction.Mapply (t', []).
+
   Hypothesis uprim_strings :
     forall globals locals h a p' Gamma,
       EWcbvEval.eval_primitive (EWcbvEvalNamed.eval c_Sigma Gamma)
@@ -175,7 +165,7 @@ Section Correct.
       (Gamma' : Malfunction.Ident.Map.t)
       (W : world hc_backend) (h : heap) :
     env_rel (VR W h) [] Gamma' ->
-    malfunction_env_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend inv
+    malfunction_env_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV
       Sigma' W h ->
     GO Sigma' ->
     WF W h ->
@@ -190,15 +180,20 @@ Section Correct.
     eapply forward_sim; try eassumption.
     - (* the layer's obligation, given the inner backend's *)
       eapply hc_uci_correct; try eassumption.
-      + intros num_args k n Hlk Hn.
-        vm_compute in Hlk. inversion Hlk; subst; clear Hlk.
+      + intros W0 h0 m x. split; trivial.
+      + intros na k n Hlk Hn.
+        replace na with [0;0;0]%nat in Hn
+          by (vm_compute in Hlk; congruence).
         destruct k as [ | [ | [ | k ] ] ]; cbn in Hn.
         1-3: inversion Hn; subst; (split; [ reflexivity | repeat constructor ]).
         destruct k; cbn in Hn; discriminate.
       + apply hc_small; repeat constructor.
-    - intros i num_args m es t'. unfold c_uci, hc_uci.
-      destruct (i == ind_c); [ apply hc_constr_wf | apply inner_uci_wf ].
-    - intros i mb ob Hlk.
+    - (* shape of the emitted constructor *)
+      intros i num_args m es t'. unfold c_uci, hc_uci.
+      destruct (i == ind_c); [ apply hc_constr_wf | apply uci_wf_default ].
+    - apply upi_wf_default.
+    - (* arities fit *)
+      intros i mb ob Hlk.
       unfold c_Sigma, EGlobalEnv.lookup_inductive,
              EGlobalEnv.lookup_minductive in Hlk.
       cbn in Hlk.
@@ -206,7 +201,7 @@ Section Correct.
         [ | discriminate ].
       destruct (inductive_ind i) as [ | k ]; cbn in Hlk;
         [ | destruct k; cbn in Hlk; discriminate ].
-      inversion Hlk; subst; clear Hlk.
+      inversion Hlk; subst.
       split; [ apply small_lt_wB; apply hc_small; repeat constructor | ].
       intros n b Hn. destruct n as [ | [ | [ | n ] ] ];
         cbn [nth_error mk_ind EAst.ind_ctors List.map] in Hn.

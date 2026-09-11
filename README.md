@@ -15,7 +15,7 @@ To use this development, we suggest creating a new OPAM switch and installing th
 
 The Rocq development is built with
 
-    make
+    make rocq
 
 The full artifact, including the extraction plugin, is built with
 
@@ -32,7 +32,7 @@ The backends are the default backend ([CompileDefault.v](theories/CompileDefault
 
 The full pipeline is instantiated in [Pipeline.v](theories/Pipeline.v) and [PipelineCorrect.v](theories/PipelineCorrect.v).
 
-Files [Hashcons.v](theories/Hashcons.v), [HashconsRec.v](theories/HashconsRec.v), and [HashConsBool.v](theories/HashconsRec.v) are three different variants of the hash-consing backend, with demos in [HashconsDemo.v](theories/HashconsDemo.v).
+Files [Hashcons.v](theories/Hashcons.v), [HashconsRec.v](theories/HashconsRec.v), and [HashConsBool.v](theories/HashconsBool.v) are three different variants of the hash-consing backend, with demos in [HashconsDemo.v](theories/HashconsDemo.v).
 
 Everything else is from the upstream development.
 
@@ -66,7 +66,7 @@ The default representation lives in [CompileDefault.v](theories/CompileDefault.v
 
 We have three hash-consing backend, for three different types.
 
-- The first one is the one described in the paper, a type with 8 nullary constructors. It is located in [Hashcons.v](theories/Hashcons.v): [hc_uci](theories/Hashcons.v#323), [hc_uci_correct](theories/Hashcons.v#753).
+- The first one is the one described in the paper, a type nullary constructors. It is located in [Hashcons.v](theories/Hashcons.v): [hc_uci](theories/Hashcons.v#323), [hc_uci_correct](theories/Hashcons.v#753).
 - `t = Done | Pair of (t * t)`, in [HashconsRec.v](theories/HashconsRec.v). [hr_uci_correct](theories/HashconsRec.v#2247).
 - `u = B of bool | Pair of (u * u)`, in [HashconsBool.v](theories/HashconsBool.v). Proven correct assuming the implementation of `bool` is injective. [hb_uci_correct](theories/HashconsBool.v#1319).
 
