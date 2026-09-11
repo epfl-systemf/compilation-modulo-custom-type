@@ -65,3 +65,27 @@ The `sort` example is defined in file [SortProgram.v](theories/Demo/SortProgram.
 
 The `pool` demo is an example of a custom allocator that allocates values inside a large pool by bumping an offset into this buffer. This demo is entirely contained in [PoolDemo.v](theories/Demo/PoolDemo.v), with the main theorem being [main_correct](theories/Demo/PoolDemo.v#442)
 
+It is possible to run the demos with
+
+    dune build @crun/runsort --force
+    dune build @crun/runpool --force
+    
+What this does is extract the generated Clight to an OCaml datatype, then use CompCert's Clight printer to output C programs, and then compile these programs and link them with short wrappers that can be found in `crun/`.
+
+The expected output is:
+
+```
+[default]     sorted: 1 2 3
+[char]        sorted: 1 2 3
+[char-array]  sorted: 1 2 3 
+```
+and
+```
+head tag      = 3 (Cons)
+  car         = 0 (False)
+  cdr tag     = 2 (Nil)
+result offset = 4 words into pool_data
+bump          = 7
+pool moved    = no (still static chunk)
+```
+For this last demo, the first three lines report the tags read in the pool buffer, and then shows that the constructed value lies 4 offsets past the start of the pool, as expected. 7 is where the next constructed value will be. Since the size of the pool has not been exceeded, we have that the pool wasn't moved.
