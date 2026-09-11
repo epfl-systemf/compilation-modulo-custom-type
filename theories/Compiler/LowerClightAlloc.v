@@ -25,18 +25,18 @@ Section AllocBackend.
   Hypothesis backend_dec: forall k1 k2: backend, {k1 = k2} + {k1 <> k2}.
   Notation world := (block -> option backend).
 
-  Variable arena_id: ident.
-  Variable ag: block.
-  Hypothesis arena_sym: Genv.find_symbol ge arena_id = Some ag.
+  Variable pool_id: ident.
+  Variable pg: block.
+  Hypothesis pool_sym: Genv.find_symbol ge pool_id = Some pg.
   Hypothesis malloc_link:
     exists b, Genv.find_symbol ge _malloc = Some b /\
       Genv.find_funct ge (Vptr b Ptrofs.zero) =
         Some (External EF_malloc [tulong] tvoidptr cc_default).
 
-  Variable arena_words: Z.
-  Hypothesis arena_pos: (1 <= arena_words)%Z.
-  Hypothesis arena_fit: (8 * arena_words <= Ptrofs.max_unsigned)%Z.
-  Hypothesis arena_small: (arena_words <= Int.max_signed)%Z.
+  Variable pool_words: Z.
+  Hypothesis pool_pos: (1 <= pool_words)%Z.
+  Hypothesis pool_fit: (8 * pool_words <= Ptrofs.max_unsigned)%Z.
+  Hypothesis pool_small: (pool_words <= Int.max_signed)%Z.
 
   Variable uei_top: S.typename -> elim_impl.
   Hypothesis uei_top_alloc: forall t, uei_top t = LowerClightDefault.uei reg t.
@@ -57,14 +57,14 @@ Section AllocBackend.
   Lemma intmax_small: (Int.max_signed = 2147483647)%Z.
   Proof. reflexivity. Qed.
 
-  Ltac arena_bounds :=
+  Ltac pool_bounds :=
     let a := fresh "HPM" in let b := fresh "HAF" in
     let c := fresh "HAP" in let d := fresh "HAS" in
     let e := fresh "HIU" in let f := fresh "HIS" in
     pose proof ptrofs_max as a;
-    pose proof arena_fit as b;
-    pose proof arena_pos as c;
-    pose proof arena_small as d;
+    pose proof pool_fit as b;
+    pose proof pool_pos as c;
+    pose proof pool_small as d;
     pose proof int64_max as e;
     pose proof intmax_small as f.
 
@@ -72,13 +72,13 @@ Section AllocBackend.
     Mem.load Mint64 m cb 0 = Some (Vlong (Int64.repr n)).
 
   Lemma bump_at_det: forall cb m n1 n2,
-      (0 <= n1 <= arena_words)%Z -> (0 <= n2 <= arena_words)%Z ->
+      (0 <= n1 <= pool_words)%Z -> (0 <= n2 <= pool_words)%Z ->
       bump_at cb m n1 -> bump_at cb m n2 -> n1 = n2.
   Proof.
     intros cb m n1 n2 H1 H2 Hb1 Hb2.
     assert (Hmu: (Int64.max_unsigned = 18446744073709551615)%Z) by reflexivity.
     assert (HPM: (Ptrofs.max_unsigned = 18446744073709551615)%Z) by reflexivity.
-    pose proof arena_fit as Hfit.
+    pose proof pool_fit as Hfit.
     unfold bump_at in Hb1, Hb2. rewrite Hb1 in Hb2.
     assert (Heq: Int64.repr n1 = Int64.repr n2) by congruence.
     apply (f_equal Int64.unsigned) in Heq.
@@ -87,17 +87,17 @@ Section AllocBackend.
 
   Definition chunk_ok (cb: block) (W: world) (m: mem): Prop :=
     W cb = Some kalloc /\
-    Mem.range_perm m cb 0 (8 * arena_words) Cur Writable /\
-    exists n, bump_at cb m n /\ (1 <= n <= arena_words)%Z.
+    Mem.range_perm m cb 0 (8 * pool_words) Cur Writable /\
+    exists n, bump_at cb m n /\ (1 <= n <= pool_words)%Z.
 
-  Definition arena_state (W: world) (m: mem): Prop :=
-    W ag = Some kalloc /\
-    Mem.range_perm m ag 0 8 Cur Writable /\
-    exists cb, Mem.load Mptr m ag 0 = Some (Vptr cb Ptrofs.zero) /\
-      cb <> ag /\ chunk_ok cb W m.
+  Definition pool_state (W: world) (m: mem): Prop :=
+    W pg = Some kalloc /\
+    Mem.range_perm m pg 0 8 Cur Writable /\
+    exists cb, Mem.load Mptr m pg 0 = Some (Vptr cb Ptrofs.zero) /\
+      cb <> pg /\ chunk_ok cb W m.
 
   Definition wfW (W: block -> option backend) (m: mem): Prop :=
-    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ arena_state W m.
+    (forall b, W b <> None -> Plt b (Mem.nextblock m)) /\ pool_state W m.
 
   Lemma alloc_load: forall W m W' m' cb ch ofs w,
       wlekW W m W' m' -> W cb = Some kalloc ->
@@ -146,8 +146,8 @@ Section AllocBackend.
     eapply chunk_ok_wlek; [exact Hs | eapply LowerClightCorrect.wle_wlek; exact Hw].
   Qed.
 
-  Lemma arena_state_wlek: forall W m W' m',
-      arena_state W m -> wlekW W m W' m' -> arena_state W' m'.
+  Lemma pool_state_wlek: forall W m W' m',
+      pool_state W m -> wlekW W m W' m' -> pool_state W' m'.
   Proof.
     intros W m W' m' (Hown & Hperm & cb & Hld & Hne & Hck) Hw.
     pose proof Hw as [Hx _].
@@ -157,23 +157,23 @@ Section AllocBackend.
     split; [exact Hne | eapply chunk_ok_wlek; [exact Hck | exact Hw]].
   Qed.
 
-  Lemma arena_state_stable: forall W m W' m',
-      arena_state W m -> wleW W m W' m' -> arena_state W' m'.
+  Lemma pool_state_stable: forall W m W' m',
+      pool_state W m -> wleW W m W' m' -> pool_state W' m'.
   Proof.
     intros W m W' m' Hs Hw.
-    eapply arena_state_wlek; [exact Hs | eapply LowerClightCorrect.wle_wlek; exact Hw].
+    eapply pool_state_wlek; [exact Hs | eapply LowerClightCorrect.wle_wlek; exact Hw].
   Qed.
 
-  Definition arena_at (W: world) (m: mem) (v: S.value) (x: val): Prop :=
+  Definition pool_at (W: world) (m: mem) (v: S.value) (x: val): Prop :=
     match v with
     | S.VConstr t c vs =>
         exists cb off xs n,
           x = Vptr cb (Ptrofs.repr (8 * off)) /\
           W cb = Some kalloc /\
-          cb <> ag /\
+          cb <> pg /\
           (1 <= off)%Z /\
           bump_at cb m n /\
-          (off + Z.of_nat (S (Datatypes.length vs)) <= n <= arena_words)%Z /\
+          (off + Z.of_nat (S (Datatypes.length vs)) <= n <= pool_words)%Z /\
           Mem.load Mptr m cb (LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) 0)
             = Some (LowerClightDefault.tagval reg t c) /\
           LowerClightDefault.mfields m cb (Ptrofs.repr (8 * off)) 0 xs /\
@@ -181,8 +181,8 @@ Section AllocBackend.
     | _ => False
     end.
 
-  Lemma arena_at_wlek: forall W m v x W' m',
-      arena_at W m v x -> wlekW W m W' m' -> arena_at W' m' v x.
+  Lemma pool_at_wlek: forall W m v x W' m',
+      pool_at W m v x -> wlekW W m W' m' -> pool_at W' m' v x.
   Proof.
     intros W m v x W' m' Hin Hw. destruct v as [t c vs | f vs]; [|contradiction].
     destruct Hin as (cb & off & xs & n & -> & Hown & Hag & Hoff & Hb & Hn & Htag & Hmf & Hlen).
@@ -198,12 +198,12 @@ Section AllocBackend.
   Qed.
 
   Lemma add_words_sem: forall (m: mem) b n,
-      (0 <= n <= arena_words)%Z ->
+      (0 <= n <= pool_words)%Z ->
       sem_binary_operation ge Oadd (Vptr b Ptrofs.zero) (Tpointer tvalp noattr)
         (Vlong (Int64.repr n)) tulong m
       = Some (Vptr b (Ptrofs.repr (8 * n))).
   Proof.
-    intros m b n Hn. arena_bounds.
+    intros m b n Hn. pool_bounds.
     assert (HIu: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     change (Some (Vptr b (Ptrofs.add Ptrofs.zero
               (Ptrofs.mul (Ptrofs.repr (sizeof ge tvalp)) (Ptrofs.of_int64 (Int64.repr n)))))
@@ -220,7 +220,7 @@ Section AllocBackend.
   Lemma add_words_eval: forall a o b n le1 (m: mem),
       le1 ! a = Some (Vptr b Ptrofs.zero) ->
       le1 ! o = Some (Vlong (Int64.repr n)) ->
-      (0 <= n <= arena_words)%Z ->
+      (0 <= n <= pool_words)%Z ->
       eval_expr ge empty_env le1 m
         (Ebinop Oadd (Etempvar a (Tpointer tvalp noattr)) (Etempvar o tulong)
            (Tpointer tvalp noattr))
@@ -305,22 +305,22 @@ Section AllocBackend.
 
   Definition aoff (off: Z) (i: nat): Z := (8 * off + 8 * Z.of_nat (S i))%Z.
 
-  Lemma slot_at_arena: forall off i,
-      (0 <= off)%Z -> (off + Z.of_nat (S i) <= arena_words)%Z ->
+  Lemma slot_at_pool: forall off i,
+      (0 <= off)%Z -> (off + Z.of_nat (S i) <= pool_words)%Z ->
       LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) (S i) = aoff off i.
   Proof.
-    intros off i Hoff Hfit. arena_bounds. unfold LowerClightDefault.slot_at, aoff.
+    intros off i Hoff Hfit. pool_bounds. unfold LowerClightDefault.slot_at, aoff.
     rewrite Ptrofs.add_unsigned.
     rewrite (Ptrofs.unsigned_repr (8 * off)) by lia.
     rewrite (Ptrofs.unsigned_repr (8 * Z.of_nat (S i))) by lia.
     apply Ptrofs.unsigned_repr. lia.
   Qed.
 
-  Lemma slot_at_arena0: forall off,
-      (0 <= off)%Z -> (off <= arena_words)%Z ->
+  Lemma slot_at_pool0: forall off,
+      (0 <= off)%Z -> (off <= pool_words)%Z ->
       LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) 0 = (8 * off)%Z.
   Proof.
-    intros off Hoff Hfit. arena_bounds. unfold LowerClightDefault.slot_at.
+    intros off Hoff Hfit. pool_bounds. unfold LowerClightDefault.slot_at.
     rewrite Ptrofs.add_unsigned.
     rewrite (Ptrofs.unsigned_repr (8 * off)) by lia.
     replace (8 * Z.of_nat 0)%Z with 0%Z by (simpl; lia).
@@ -328,9 +328,9 @@ Section AllocBackend.
     rewrite Z.add_0_r. apply Ptrofs.unsigned_repr. lia.
   Qed.
 
-  Lemma store_tag_arena: forall p0 cb off le m t c,
+  Lemma store_tag_pool: forall p0 cb off le m t c,
       le ! p0 = Some (Vptr cb (Ptrofs.repr (8 * off))) ->
-      (0 <= off)%Z -> (off + 1 <= arena_words)%Z ->
+      (0 <= off)%Z -> (off + 1 <= pool_words)%Z ->
       Mem.range_perm m cb (8 * off) (8 * off + 8) Cur Writable ->
       exists m',
         Clight2.exec_stmt ge empty_env le m
@@ -342,11 +342,11 @@ Section AllocBackend.
         (forall b0 i k0 q0, Mem.perm m b0 i k0 q0 -> Mem.perm m' b0 i k0 q0).
   Proof.
     intros p0 cb off le m t c Hp0 Hoff Hfit Hperm.
-    arena_bounds.
+    pool_bounds.
     assert (Hsz: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hal: align_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hslot: LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) 0 = (8 * off)%Z)
-      by (apply slot_at_arena0; lia).
+      by (apply slot_at_pool0; lia).
     assert (Hva: Mem.valid_access m Mptr cb (8 * off) Writable).
     { split.
       - intros o Ho. apply Hperm. rewrite Hsz in Ho. lia.
@@ -379,7 +379,7 @@ Section AllocBackend.
     intros b0 i k0 q0 Hp. eapply Mem.perm_store_1; [exact Hst | exact Hp].
   Qed.
 
-  Lemma store_fields_arena:
+  Lemma store_fields_pool:
     forall exs xs p0 cb off le,
       le ! p0 = Some (Vptr cb (Ptrofs.repr (8 * off))) ->
       (0 <= off)%Z ->
@@ -387,7 +387,7 @@ Section AllocBackend.
                  forall m2, eval_expr ge empty_env le m2 e x) exs xs ->
       Forall (fun x => val_casted x tvalp) xs ->
       forall i m1,
-        (off + Z.of_nat (S i) + Z.of_nat (Datatypes.length exs) <= arena_words)%Z ->
+        (off + Z.of_nat (S i) + Z.of_nat (Datatypes.length exs) <= pool_words)%Z ->
         Mem.range_perm m1 cb (aoff off i) (aoff off (i + Datatypes.length exs)) Cur Writable ->
         exists m',
           Clight2.exec_stmt ge empty_env le m1 (store_fields p0 i exs)
@@ -397,7 +397,7 @@ Section AllocBackend.
           (forall b0 j k0 q0, Mem.perm m1 b0 j k0 q0 -> Mem.perm m' b0 j k0 q0).
   Proof.
     intros exs xs p0 cb off le Hp0 Hoff HS.
-    arena_bounds.
+    pool_bounds.
     assert (Hsz: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hal: align_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     induction HS as [| e x exs' xs' [Htye Hstab] HS' IH]; intros HV i m1 Hbnd Hperm.
@@ -408,7 +408,7 @@ Section AllocBackend.
       simpl in Hbnd, Hperm.
       assert (HSi_lt: (Z.of_nat (S i) <= Int.max_signed)%Z) by lia.
       assert (Hslot: LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) (S i) = aoff off i)
-        by (apply slot_at_arena; lia).
+        by (apply slot_at_pool; lia).
       assert (Haoff_ub: (0 <= aoff off i <= Ptrofs.max_unsigned)%Z) by (unfold aoff in *; lia).
       assert (Hva: Mem.valid_access m1 Mptr cb (aoff off i) Writable).
       { split.
@@ -458,12 +458,12 @@ Section AllocBackend.
 
   Hypothesis inv_top_alloc: forall W m t c vs x,
       vbackend (S.VConstr t c vs) = kalloc ->
-      (inv_top W m (S.VConstr t c vs) x <-> arena_at W m (S.VConstr t c vs) x).
+      (inv_top W m (S.VConstr t c vs) x <-> pool_at W m (S.VConstr t c vs) x).
 
   Hypothesis vbackend_clos: forall f vs, vbackend (S.VClos f vs) <> kalloc.
 
   Definition alloc_step (ab: block) (m m': mem) (n n': Z): Prop :=
-    bump_at ab m n /\ bump_at ab m' n' /\ (1 <= n)%Z /\ (n <= n' <= arena_words)%Z /\
+    bump_at ab m n /\ bump_at ab m' n' /\ (1 <= n)%Z /\ (n <= n' <= pool_words)%Z /\
     Mem.unchanged_on (fun b ofs => b <> ab \/ (8 <= ofs < 8 * n)%Z) m m'.
 
   Lemma alloc_step_load: forall ab m m' n n' ch ofs w,
@@ -481,13 +481,13 @@ Section AllocBackend.
       alloc_step ab m m' n n' ->
       (1 <= off)%Z ->
       (off + Z.of_nat i + Z.of_nat (Datatypes.length xs) + 1 <= n)%Z ->
-      (n <= arena_words)%Z ->
+      (n <= pool_words)%Z ->
       LowerClightDefault.mfields m ab (Ptrofs.repr (8 * off)) i xs ->
       LowerClightDefault.mfields m' ab (Ptrofs.repr (8 * off)) i xs.
   Proof.
     intros ab m m' n n' off xs. revert off.
     induction xs as [|w xs IH]; intros off i Hst Hoff Hfit Hn Hmf;
-      arena_bounds; [apply LowerClightDefault.mf_nil|].
+      pool_bounds; [apply LowerClightDefault.mf_nil|].
     inversion Hmf as [|i0 w0 xs0 Hld Hmf0]; subst.
     simpl in Hfit.
     assert (Hso: (0 <= 8 * off <= Ptrofs.max_unsigned)%Z) by lia.
@@ -511,11 +511,11 @@ Section AllocBackend.
       rewrite Nat2Z.inj_succ in *. lia.
   Qed.
 
-  Lemma arena_clauses: forall (W: world) m t c (vs: list S.value) x cb off (xs: list val) n,
+  Lemma pool_clauses: forall (W: world) m t c (vs: list S.value) x cb off (xs: list val) n,
       x = Vptr cb (Ptrofs.repr (8 * off)) ->
       W cb = Some kalloc ->
       (1 <= off)%Z ->
-      (off + Z.of_nat (S (Datatypes.length vs)) <= n <= arena_words)%Z ->
+      (off + Z.of_nat (S (Datatypes.length vs)) <= n <= pool_words)%Z ->
       Mem.load Mptr m cb (LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) 0)
         = Some (LowerClightDefault.tagval reg t c) ->
       LowerClightDefault.mfields m cb (Ptrofs.repr (8 * off)) 0 xs ->
@@ -583,14 +583,14 @@ Section AllocBackend.
   Lemma bump_write: forall (W: world) cb m n k,
       chunk_ok cb W m ->
       bump_at cb m n ->
-      (0 <= k)%Z -> (1 <= n)%Z -> (n + k <= arena_words)%Z ->
+      (0 <= k)%Z -> (1 <= n)%Z -> (n + k <= pool_words)%Z ->
       exists m',
         Mem.store Mint64 m cb 0 (Vlong (Int64.repr (n + k))) = Some m' /\
         alloc_step cb m m' n (n + k) /\
         chunk_ok cb W m'.
   Proof.
     intros W cb m n k (Hown & Hperm & _) Hb Hk Hn1 Hnk.
-    arena_bounds.
+    pool_bounds.
     assert (Hva: Mem.valid_access m Mint64 cb 0 Writable).
     { split.
       - intros o Ho. apply Hperm. simpl in Ho. lia.
@@ -603,7 +603,7 @@ Section AllocBackend.
     { eapply Mem.store_unchanged_on; [exact Hst|].
       intros o Ho Hc. destruct Hc as [Hc|Hc]; [apply Hc; reflexivity|].
       simpl in Ho. lia. }
-    assert (Hperm': Mem.range_perm m' cb 0 (8 * arena_words) Cur Writable).
+    assert (Hperm': Mem.range_perm m' cb 0 (8 * pool_words) Cur Writable).
     { intros o Ho. eapply Mem.perm_store_1; [exact Hst | apply Hperm; exact Ho]. }
     exists m'.
     split; [exact Hst|].
@@ -638,7 +638,7 @@ Section AllocBackend.
         (Ebinop Oadd (Etempvar o tulong) (c_long j) tulong)
         (Vlong (Int64.repr (n + j))).
   Proof.
-    intros o le1 m n j Ho Hn Hj. arena_bounds.
+    intros o le1 m n j Ho Hn Hj. pool_bounds.
     assert (HIu: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     eapply eval_Ebinop.
     - apply eval_Etempvar. exact Ho.
@@ -671,24 +671,24 @@ Section AllocBackend.
     eapply LowerClightDefault.mf_cons; [apply Hld; eassumption | assumption].
   Qed.
 
-  Lemma arena_step_parts: forall ab m m' n n' cb off (xs: list val) n0 t c k,
+  Lemma pool_step_parts: forall ab m m' n n' cb off (xs: list val) n0 t c k,
       alloc_step ab m m' n n' ->
       (1 <= off)%Z ->
       bump_at cb m n0 ->
-      (off + Z.of_nat (S k) <= n0 <= arena_words)%Z ->
+      (off + Z.of_nat (S k) <= n0 <= pool_words)%Z ->
       Datatypes.length xs = k ->
       Mem.load Mptr m cb (LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) 0)
         = Some (LowerClightDefault.tagval reg t c) ->
       LowerClightDefault.mfields m cb (Ptrofs.repr (8 * off)) 0 xs ->
       exists n1,
         bump_at cb m' n1 /\
-        (off + Z.of_nat (S k) <= n1 <= arena_words)%Z /\
+        (off + Z.of_nat (S k) <= n1 <= pool_words)%Z /\
         Mem.load Mptr m' cb (LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) 0)
           = Some (LowerClightDefault.tagval reg t c) /\
         LowerClightDefault.mfields m' cb (Ptrofs.repr (8 * off)) 0 xs.
   Proof.
     intros ab m m' n n' cb off xs n0 t c k Hst Hoff Hb0 Hn0 Hlen Htag Hmf.
-    arena_bounds.
+    pool_bounds.
     assert (Hsz: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hb8: (0 <= 8 * off <= Ptrofs.max_unsigned)%Z) by lia.
     assert (Hslot0: LowerClightDefault.slot_at (Ptrofs.repr (8 * off)) 0 = (8 * off)%Z).
@@ -721,25 +721,25 @@ Section AllocBackend.
 
   Lemma room_test: forall o le1 (m: mem) n j,
       le1 ! o = Some (Vlong (Int64.repr n)) ->
-      (0 <= n <= arena_words)%Z -> (0 <= j <= arena_words)%Z ->
+      (0 <= n <= pool_words)%Z -> (0 <= j <= pool_words)%Z ->
       eval_expr ge empty_env le1 m
         (Ebinop Ole (Ebinop Oadd (Etempvar o tulong) (c_long j) tulong)
-           (c_long arena_words) tint)
-        (Val.of_bool (n + j <=? arena_words)%Z).
+           (c_long pool_words) tint)
+        (Val.of_bool (n + j <=? pool_words)%Z).
   Proof.
-    intros o le1 m n j Ho Hn Hj. arena_bounds.
+    intros o le1 m n j Ho Hn Hj. pool_bounds.
     assert (HIu: Int64.max_unsigned = 18446744073709551615%Z) by reflexivity.
     eapply eval_Ebinop.
     - apply add_long_eval; [exact Ho | lia | lia].
     - apply eval_Econst_long.
     - change (Some (Val.of_bool (Int64.cmpu Cle (Int64.repr (n + j))
-                                  (Int64.repr arena_words)))
-              = Some (Val.of_bool (n + j <=? arena_words)%Z)).
+                                  (Int64.repr pool_words)))
+              = Some (Val.of_bool (n + j <=? pool_words)%Z)).
       unfold Int64.cmpu, Int64.ltu.
       rewrite !Int64.unsigned_repr by lia.
-      destruct (n + j <=? arena_words)%Z eqn:E.
-      + apply Z.leb_le in E. destruct (zlt arena_words (n + j)); [lia | reflexivity].
-      + apply Z.leb_gt in E. destruct (zlt arena_words (n + j)); [reflexivity | lia].
+      destruct (n + j <=? pool_words)%Z eqn:E.
+      + apply Z.leb_le in E. destruct (zlt pool_words (n + j)); [lia | reflexivity].
+      + apply Z.leb_gt in E. destruct (zlt pool_words (n + j)); [reflexivity | lia].
   Qed.
 
   Definition alloc_body (a o p: ident) (k: nat) (t: S.typename) (c: S.cname)
@@ -757,7 +757,7 @@ Section AllocBackend.
       chunk_ok cb W m ->
       bump_at cb m n ->
       (1 <= n)%Z ->
-      (n + Z.of_nat (S (Datatypes.length exs)) <= arena_words)%Z ->
+      (n + Z.of_nat (S (Datatypes.length exs)) <= pool_words)%Z ->
       le ! a = Some (Vptr cb Ptrofs.zero) ->
       a <> o -> a <> p -> o <> p ->
       Forall2 (fun e x => typeof e = tvalp /\
@@ -777,7 +777,7 @@ Section AllocBackend.
         LowerClightDefault.mfields m' cb (Ptrofs.repr (8 * n)) 0 xs.
   Proof.
     intros W cb m n exs xs t c le a o p Hck Hb Hn1 Hfit Hla Hao Hap Hop Hargs Hcast.
-    arena_bounds.
+    pool_bounds.
     set (k := Datatypes.length exs) in *.
     set (le1 := PTree.set o (Vlong (Int64.repr n)) le) in *.
     set (le2 := PTree.set p (Vptr cb (Ptrofs.repr (8 * n))) le1) in *.
@@ -803,12 +803,12 @@ Section AllocBackend.
                     E0 le2 m1 Out_normal).
     { apply exec_Sset. apply add_words_eval; [exact Hla1 | exact Hlo1 | lia]. }
     destruct Hck1 as (Hown1 & Hperm1 & _).
-    destruct (store_tag_arena p cb n le2 m1 t c Hlp2 ltac:(lia) ltac:(lia)
+    destruct (store_tag_pool p cb n le2 m1 t c Hlp2 ltac:(lia) ltac:(lia)
                 ltac:(intros i Hi; apply Hperm1; lia))
       as (m2 & Hex4 & Htag2 & Hun4 & Hpp4).
-    assert (Hperm2: Mem.range_perm m2 cb 0 (8 * arena_words) Cur Writable).
+    assert (Hperm2: Mem.range_perm m2 cb 0 (8 * pool_words) Cur Writable).
     { intros i Hi. apply Hpp4. apply Hperm1. exact Hi. }
-    destruct (store_fields_arena exs xs p cb n le2 Hlp2 ltac:(lia) Hargs Hcast 0 m2
+    destruct (store_fields_pool exs xs p cb n le2 Hlp2 ltac:(lia) Hargs Hcast 0 m2
                 ltac:(simpl; lia)
                 ltac:(intros i Hi; apply Hperm2; unfold aoff in Hi; lia))
       as (m' & Hex5 & Hmf' & Hun5 & Hpp5).
@@ -829,7 +829,7 @@ Section AllocBackend.
       eapply LowerClightCorrect.exec_Sseq_E0; [exact Hex3|].
       eapply LowerClightCorrect.exec_Sseq_E0; [exact Hex4 | exact Hex5]. }
     split; [exact Hstep'|].
-    assert (Hperm': Mem.range_perm m' cb 0 (8 * arena_words) Cur Writable).
+    assert (Hperm': Mem.range_perm m' cb 0 (8 * pool_words) Cur Writable).
     { intros i Hi. apply Hpp5. apply Hperm2. exact Hi. }
     split.
     { split; [exact Hown1|]. split; [exact Hperm'|].
@@ -837,7 +837,7 @@ Section AllocBackend.
       split; [apply (proj1 (proj2 Hstep')) | lia]. }
     split; [|exact Hmf'].
     assert (Hslot0: LowerClightDefault.slot_at (Ptrofs.repr (8 * n)) 0 = (8 * n)%Z)
-      by (apply slot_at_arena0; lia).
+      by (apply slot_at_pool0; lia).
     rewrite Hslot0. rewrite Hslot0 in Htag2.
     eapply Mem.load_unchanged_on; [exact Hun5 | | exact Htag2].
     intros i Hi. cbv beta. right. rewrite Hsz in Hi. unfold aoff. lia.
@@ -848,21 +848,21 @@ Section AllocBackend.
       exists cb m1,
         Clight2.exec_stmt ge empty_env le m
           (Scall (Some r) (Evar _malloc ty_malloc)
-             [Esizeof (Tarray tvalp arena_words noattr) tulong])
+             [Esizeof (Tarray tvalp pool_words noattr) tulong])
           E0 (PTree.set r (Vptr cb Ptrofs.zero) le) m1 Out_normal /\
         W cb = None /\
-        Mem.range_perm m1 cb 0 (8 * arena_words) Cur Writable /\
+        Mem.range_perm m1 cb 0 (8 * pool_words) Cur Writable /\
         Mem.unchanged_on (fun b0 _ => b0 <> cb) m m1 /\
         Plt cb (Mem.nextblock m1).
   Proof.
-    intros W m le r Hwf. arena_bounds.
+    intros W m le r Hwf. pool_bounds.
     destruct (LowerClightDefault.exec_malloc ge Hptr64 malloc_link
-                le m r (Tarray tvalp arena_words noattr))
+                le m r (Tarray tvalp pool_words noattr))
       as (cb & m1 & Hexec & Hincr & Hfresh & Hperm & Hun & Hval).
-    assert (Hszt: sizeof ge (Tarray tvalp arena_words noattr) = (8 * arena_words)%Z).
-    { change (sizeof ge tvalp * Z.max 0 arena_words = 8 * arena_words)%Z.
+    assert (Hszt: sizeof ge (Tarray tvalp pool_words noattr) = (8 * pool_words)%Z).
+    { change (sizeof ge tvalp * Z.max 0 pool_words = 8 * pool_words)%Z.
       rewrite (LowerClightCorrect.sizeof_tvalp ge Hptr64), Z.max_r by lia. reflexivity. }
-    rewrite Hszt, (Ptrofs.unsigned_repr (8 * arena_words)) in Hperm by lia.
+    rewrite Hszt, (Ptrofs.unsigned_repr (8 * pool_words)) in Hperm by lia.
     exists cb, m1.
     split; [exact Hexec|].
     split.
@@ -874,47 +874,47 @@ Section AllocBackend.
   Qed.
 
   Definition new_chunk_step (cb: block) (m m': mem): Prop :=
-    Mem.unchanged_on (fun b _ => b <> ag /\ b <> cb) m m'.
+    Mem.unchanged_on (fun b _ => b <> pg /\ b <> cb) m m'.
 
   Lemma init_chunk: forall cb m1 le a,
-      cb <> ag ->
-      Mem.range_perm m1 cb 0 (8 * arena_words) Cur Writable ->
-      Mem.range_perm m1 ag 0 8 Cur Writable ->
+      cb <> pg ->
+      Mem.range_perm m1 cb 0 (8 * pool_words) Cur Writable ->
+      Mem.range_perm m1 pg 0 8 Cur Writable ->
       le ! a = Some (Vptr cb Ptrofs.zero) ->
       exists m3,
         Clight2.exec_stmt ge empty_env le m1
           (Ssequence (Sassign (uslot a 0) (c_long 1))
-                     (Sassign (Evar arena_id tvalp) (Etempvar a tvalp)))
+                     (Sassign (Evar pool_id tvalp) (Etempvar a tvalp)))
           E0 le m3 Out_normal /\
         bump_at cb m3 1 /\
-        Mem.range_perm m3 cb 0 (8 * arena_words) Cur Writable /\
-        Mem.range_perm m3 ag 0 8 Cur Writable /\
-        Mem.load Mptr m3 ag 0 = Some (Vptr cb Ptrofs.zero) /\
+        Mem.range_perm m3 cb 0 (8 * pool_words) Cur Writable /\
+        Mem.range_perm m3 pg 0 8 Cur Writable /\
+        Mem.load Mptr m3 pg 0 = Some (Vptr cb Ptrofs.zero) /\
         new_chunk_step cb m1 m3.
   Proof.
-    intros cb m1 le a Hne Hpc Hpa Hla. arena_bounds.
+    intros cb m1 le a Hne Hpc Hpa Hla. pool_bounds.
     assert (Hsz: size_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hal: align_chunk Mptr = 8%Z) by (unfold Mptr; rewrite Hptr64; reflexivity).
     assert (Hva1: Mem.valid_access m1 Mint64 cb 0 Writable).
     { split; [intros i Hi; apply Hpc; simpl in Hi; lia | simpl; apply Z.divide_0_r]. }
     destruct (Mem.valid_access_store m1 Mint64 cb 0 (Vlong (Int64.repr 1)) Hva1) as [m2 Hst1].
-    assert (Hpc2: Mem.range_perm m2 cb 0 (8 * arena_words) Cur Writable)
+    assert (Hpc2: Mem.range_perm m2 cb 0 (8 * pool_words) Cur Writable)
       by (intros i Hi; eapply Mem.perm_store_1; [exact Hst1 | apply Hpc; exact Hi]).
-    assert (Hpa2: Mem.range_perm m2 ag 0 8 Cur Writable)
+    assert (Hpa2: Mem.range_perm m2 pg 0 8 Cur Writable)
       by (intros i Hi; eapply Mem.perm_store_1; [exact Hst1 | apply Hpa; exact Hi]).
-    assert (Hva2: Mem.valid_access m2 Mptr ag 0 Writable).
+    assert (Hva2: Mem.valid_access m2 Mptr pg 0 Writable).
     { split; [intros i Hi; apply Hpa2; rewrite Hsz in Hi; lia
              | rewrite Hal; apply Z.divide_0_r]. }
-    destruct (Mem.valid_access_store m2 Mptr ag 0 (Vptr cb Ptrofs.zero) Hva2) as [m3 Hst2].
+    destruct (Mem.valid_access_store m2 Mptr pg 0 (Vptr cb Ptrofs.zero) Hva2) as [m3 Hst2].
     exists m3.
     assert (Hex1: Clight2.exec_stmt ge empty_env le m1
                     (Sassign (uslot a 0) (c_long 1)) E0 le m2 Out_normal).
     { eapply uslot_write; [exact Hla | reflexivity | apply eval_Econst_long |].
       change (Ptrofs.unsigned Ptrofs.zero) with 0%Z. exact Hst1. }
     assert (Hex2: Clight2.exec_stmt ge empty_env le m2
-                    (Sassign (Evar arena_id tvalp) (Etempvar a tvalp)) E0 le m3 Out_normal).
+                    (Sassign (Evar pool_id tvalp) (Etempvar a tvalp)) E0 le m3 Out_normal).
     { eapply exec_Sassign.
-      - eapply eval_Evar_global; [apply PTree.gempty | exact arena_sym].
+      - eapply eval_Evar_global; [apply PTree.gempty | exact pool_sym].
       - apply eval_Etempvar. exact Hla.
       - simpl. apply cast_val_casted. apply val_casted_ptr_ptr.
       - eapply assign_loc_value; [reflexivity|].
@@ -939,7 +939,7 @@ Section AllocBackend.
   Qed.
 
   Lemma new_chunk_load: forall cb m m' cb0 ch ofs w,
-      new_chunk_step cb m m' -> cb0 <> ag -> cb0 <> cb ->
+      new_chunk_step cb m m' -> cb0 <> pg -> cb0 <> cb ->
       Mem.load ch m cb0 ofs = Some w -> Mem.load ch m' cb0 ofs = Some w.
   Proof.
     intros cb m m' cb0 ch ofs w Hst Hag Hcb Hl.
@@ -948,7 +948,7 @@ Section AllocBackend.
   Qed.
 
   Lemma new_chunk_wpres: forall (W W': world) cb m m',
-      W ag = Some kalloc ->
+      W pg = Some kalloc ->
       W cb = None ->
       wext W W' ->
       new_chunk_step cb m m' ->
@@ -964,13 +964,13 @@ Section AllocBackend.
       + intro Hc. subst b. rewrite Hag in Hb. congruence.
       + intro Hc. subst b. rewrite Hcb in Hb. discriminate.
     - intros t c vs x ws Hvb Hinv0 Hhit0 _.
-      assert (Hin: arena_at W m (S.VConstr t c vs) x).
+      assert (Hin: pool_at W m (S.VConstr t c vs) x).
       { apply (inv_top_alloc W m t c vs x Hvb).
         apply Hinv0. apply LowerClightCorrect.wlek_nil. }
       destruct Hin as (cb0 & off & xs & n0 & Hx0 & Hcb0 & Hag0 & Hoff & Hb0 & Hn0 & Htag & Hmf & Hlen).
-      arena_bounds.
+      pool_bounds.
       assert (Hne: cb0 <> cb) by (intro Hc; subst cb0; rewrite Hcb in Hcb0; discriminate).
-      destruct (arena_clauses W m t c vs _ cb0 off xs n0 Hx0 Hcb0 Hoff Hn0 Htag Hmf Hlen)
+      destruct (pool_clauses W m t c vs _ cb0 off xs n0 Hx0 Hcb0 Hoff Hn0 Htag Hmf Hlen)
         as (Hhitm & _).
       assert (Hws: ws = xs).
       { eapply elim_hit_words with (n := Datatypes.length vs);
@@ -987,16 +987,16 @@ Section AllocBackend.
       { eapply mfields_transport; [|exact Hmf].
         intros ch j w Hl. eapply new_chunk_load; [exact Hst | exact Hag0 | exact Hne | exact Hl]. }
       assert (Hcb0': W' cb0 = Some kalloc) by (apply Hx; exact Hcb0).
-      assert (Hin': arena_at W' m' (S.VConstr t c vs) x).
+      assert (Hin': pool_at W' m' (S.VConstr t c vs) x).
       { exists cb0, off, xs, n0.
         split; [exact Hx0|]. split; [exact Hcb0'|]. split; [exact Hag0|]. split; [exact Hoff|].
         split; [exact Hb0'|]. split; [exact Hn0|]. split; [exact Htag'|].
         split; [exact Hmf' | exact Hlen]. }
-      destruct (arena_clauses W' m' t c vs _ cb0 off xs n0 Hx0 Hcb0' Hoff Hn0 Htag' Hmf' Hlen)
+      destruct (pool_clauses W' m' t c vs _ cb0 off xs n0 Hx0 Hcb0' Hoff Hn0 Htag' Hmf' Hlen)
         as (Hhit' & Hmiss').
       split; [| split; [exact Hhit' | exact Hmiss']].
       intros W2 m2 Hw. apply (inv_top_alloc W2 m2 t c vs x Hvb).
-      eapply arena_at_wlek; [exact Hin' | exact Hw].
+      eapply pool_at_wlek; [exact Hin' | exact Hw].
     - intros f vs x ws Hvb. exfalso. exact (vbackend_clos f vs Hvb).
   Qed.
 
@@ -1068,20 +1068,20 @@ Section AllocBackend.
   Proof. intros [] m; reflexivity. Qed.
 
   Definition chunk_select (a o: ident) (j: Z): statement :=
-    Ssequence (Sset a (Evar arena_id tvalp))
+    Ssequence (Sset a (Evar pool_id tvalp))
       (Ssequence (Sset o (uslot a 0))
          (Sifthenelse (Ebinop Ole (Ebinop Oadd (Etempvar o tulong) (c_long j) tulong)
-                         (c_long arena_words) tint)
+                         (c_long pool_words) tint)
             Sskip
             (Ssequence (Scall (Some a) (Evar _malloc ty_malloc)
-                          [Esizeof (Tarray tvalp arena_words noattr) tulong])
+                          [Esizeof (Tarray tvalp pool_words noattr) tulong])
                (Ssequence (Sassign (uslot a 0) (c_long 1))
-                          (Sassign (Evar arena_id tvalp) (Etempvar a tvalp)))))).
+                          (Sassign (Evar pool_id tvalp) (Etempvar a tvalp)))))).
 
   Lemma chunk_select_correct: forall (W: world) m le a o j,
-      arena_state W m ->
+      pool_state W m ->
       (forall b, W b <> None -> Plt b (Mem.nextblock m)) ->
-      (0 <= j)%Z -> (j + 1 <= arena_words)%Z ->
+      (0 <= j)%Z -> (j + 1 <= pool_words)%Z ->
       a <> o ->
       exists cb n le' W' m',
         Clight2.exec_stmt ge empty_env le m (chunk_select a o j) E0 le' m' Out_normal /\
@@ -1089,13 +1089,13 @@ Section AllocBackend.
         (forall q, q <> a -> q <> o -> le' ! q = le ! q) /\
         wext W W' /\
         LowerClightCorrect.wpres reg fenv ge uei_top uai backend vbackend inv_top W m W' m' /\
-        arena_state W' m' /\
+        pool_state W' m' /\
         (forall b, W' b <> None -> Plt b (Mem.nextblock m')) /\
-        chunk_ok cb W' m' /\ cb <> ag /\
-        Mem.load Mptr m' ag 0 = Some (Vptr cb Ptrofs.zero) /\
-        bump_at cb m' n /\ (1 <= n)%Z /\ (n + j <= arena_words)%Z.
+        chunk_ok cb W' m' /\ cb <> pg /\
+        Mem.load Mptr m' pg 0 = Some (Vptr cb Ptrofs.zero) /\
+        bump_at cb m' n /\ (1 <= n)%Z /\ (n + j <= pool_words)%Z.
   Proof.
-    intros W m le a o j Hst Hwf Hj0 Hj1 Hao. arena_bounds.
+    intros W m le a o j Hst Hwf Hj0 Hj1 Hao. pool_bounds.
     pose proof Hst as (Hagown & Hagperm & cb0 & Hld0 & Hne0 & Hck0).
     pose proof Hck0 as (Hown0 & Hperm0 & n0 & Hb0 & Hn0).
     set (le1 := PTree.set a (Vptr cb0 Ptrofs.zero) le) in *.
@@ -1107,18 +1107,18 @@ Section AllocBackend.
     assert (Hfr2: forall q, q <> a -> q <> o -> le2 ! q = le ! q).
     { intros q Hqa Hqo. unfold le2. rewrite PTree.gso by congruence.
       unfold le1. rewrite PTree.gso by congruence. reflexivity. }
-    assert (Hex1: Clight2.exec_stmt ge empty_env le m (Sset a (Evar arena_id tvalp))
+    assert (Hex1: Clight2.exec_stmt ge empty_env le m (Sset a (Evar pool_id tvalp))
                     E0 le1 m Out_normal).
     { apply exec_Sset. eapply eval_Elvalue.
-      - eapply eval_Evar_global; [apply PTree.gempty | exact arena_sym].
+      - eapply eval_Evar_global; [apply PTree.gempty | exact pool_sym].
       - eapply deref_loc_value; [reflexivity|].
         unfold Mem.loadv. change (Ptrofs.unsigned Ptrofs.zero) with 0%Z. exact Hld0. }
     assert (Hex2: Clight2.exec_stmt ge empty_env le1 m (Sset o (uslot a 0))
                     E0 le2 m Out_normal).
     { apply exec_Sset. eapply uslot_read;
         [exact Hla1 | change (Ptrofs.unsigned Ptrofs.zero) with 0%Z; exact Hb0]. }
-    destruct (n0 + j <=? arena_words)%Z eqn:Etest.
-    - assert (EtestZ: (n0 + j <= arena_words)%Z) by (apply Z.leb_le; exact Etest).
+    destruct (n0 + j <=? pool_words)%Z eqn:Etest.
+    - assert (EtestZ: (n0 + j <= pool_words)%Z) by (apply Z.leb_le; exact Etest).
       exists cb0, n0, le2, W, m.
       split.
       { unfold chunk_select.
@@ -1134,12 +1134,12 @@ Section AllocBackend.
       split; [exact Hst|]. split; [exact Hwf|].
       split; [exact Hck0|]. split; [exact Hne0|]. split; [exact Hld0|].
       split; [exact Hb0|]. split; [lia | lia].
-    - assert (EtestZ: (arena_words < n0 + j)%Z) by (apply Z.leb_gt; exact Etest).
+    - assert (EtestZ: (pool_words < n0 + j)%Z) by (apply Z.leb_gt; exact Etest).
       destruct (make_chunk W m le2 a Hwf) as (cb1 & m1 & Hexm & Hfresh & Hpc1 & Hunm & Hval1).
-      assert (Hne1: cb1 <> ag) by (intro Hc; subst cb1; rewrite Hagown in Hfresh; discriminate).
+      assert (Hne1: cb1 <> pg) by (intro Hc; subst cb1; rewrite Hagown in Hfresh; discriminate).
       set (le3 := PTree.set a (Vptr cb1 Ptrofs.zero) le2) in *.
       assert (Hla3: le3 ! a = Some (Vptr cb1 Ptrofs.zero)) by (unfold le3; apply PTree.gss).
-      assert (Hpa1: Mem.range_perm m1 ag 0 8 Cur Writable).
+      assert (Hpa1: Mem.range_perm m1 pg 0 8 Cur Writable).
       { intros i Hi. eapply Mem.perm_unchanged_on;
           [exact Hunm | cbv beta; intro Hc; apply Hne1; exact (eq_sym Hc)
           | apply Hagperm; exact Hi]. }
@@ -1203,36 +1203,36 @@ Section AllocBackend.
       eapply Mem.unchanged_on_implies; [exact Hu|].
       intros b ofs Hb _. left. intro Hc. subst b. congruence.
     - intros t c vs x ws Hvb Hinv0 Hhit0 _.
-      assert (Hin: arena_at W m (S.VConstr t c vs) x).
+      assert (Hin: pool_at W m (S.VConstr t c vs) x).
       { apply (inv_top_alloc W m t c vs x Hvb).
         apply Hinv0. apply LowerClightCorrect.wlek_nil. }
       destruct Hin as (cb & off & xs & n0 & Hx & Hcb & Hag & Hoff & Hb0 & Hn0 & Htag & Hmf & Hlen).
-      arena_bounds.
-      destruct (arena_clauses W m t c vs _ cb off xs n0 Hx Hcb Hoff Hn0 Htag Hmf Hlen)
+      pool_bounds.
+      destruct (pool_clauses W m t c vs _ cb off xs n0 Hx Hcb Hoff Hn0 Htag Hmf Hlen)
         as (Hhitm & _).
       assert (Hws: ws = xs).
       { eapply elim_hit_words with (n := Datatypes.length vs);
           [ lia | exact Hmf | exact Hlen
           | rewrite <- Hx; apply (Hhit0 W m (LowerClightCorrect.wlek_nil backend kalloc W m)) ]. }
       subst ws.
-      destruct (arena_step_parts ab m m' n n' cb off xs n0 t c (Datatypes.length vs)
+      destruct (pool_step_parts ab m m' n n' cb off xs n0 t c (Datatypes.length vs)
                   Hst Hoff Hb0 Hn0 Hlen Htag Hmf)
         as (n1 & Hb1 & Hn1 & Htag' & Hmf').
-      assert (Hin': arena_at W m' (S.VConstr t c vs) x).
+      assert (Hin': pool_at W m' (S.VConstr t c vs) x).
       { exists cb, off, xs, n1.
         split; [exact Hx|]. split; [exact Hcb|]. split; [exact Hag|]. split; [exact Hoff|].
         split; [exact Hb1|]. split; [exact Hn1|]. split; [exact Htag'|].
         split; [exact Hmf' | exact Hlen]. }
-      destruct (arena_clauses W m' t c vs _ cb off xs n1 Hx Hcb Hoff Hn1 Htag' Hmf' Hlen)
+      destruct (pool_clauses W m' t c vs _ cb off xs n1 Hx Hcb Hoff Hn1 Htag' Hmf' Hlen)
         as (Hhit' & Hmiss').
       split; [| split; [exact Hhit' | exact Hmiss']].
       intros W2 m2 Hw. apply (inv_top_alloc W2 m2 t c vs x Hvb).
-      eapply arena_at_wlek; [exact Hin' | exact Hw].
+      eapply pool_at_wlek; [exact Hin' | exact Hw].
     - intros f vs x ws Hvb. exfalso. exact (vbackend_clos f vs Hvb).
   Qed.
 
   Definition alloc_ok (t: S.typename) (c: S.cname) (vs: list S.value): Prop :=
-    (Z.of_nat (S (Datatypes.length vs)) + 1 <= arena_words)%Z.
+    (Z.of_nat (S (Datatypes.length vs)) + 1 <= pool_words)%Z.
 
   Definition uci (t: S.typename) (c: S.cname): constr_impl :=
     fun exs =>
@@ -1269,7 +1269,7 @@ Section AllocBackend.
           (exists ri, re = Etempvar ri tvalp /\ Plt ri (gen_next g')).
   Proof.
     intros t c exs g s re g' Hmon Hsmall le W m vs xs Hwf Hflds Hvr Hvb Halloc.
-    arena_bounds. unfold alloc_ok in Halloc.
+    pool_bounds. unfold alloc_ok in Halloc.
     unfold uci in Hmon.
     apply bind_inv in Hmon as ([sargs qs] & ga & Hargs & Hmon).
     apply bind_inv in Hmon as (a & gb & Hga & Hmon). apply gensym_inv in Hga as [Ha Hgb].
@@ -1327,10 +1327,10 @@ Section AllocBackend.
     assert (Hnb3: Ple (Mem.nextblock m2) (Mem.nextblock m3))
       by (apply (Mem.unchanged_on_nextblock _ _ _ (proj2 (proj2 (proj2 (proj2 Hstep3)))))).
     pose proof Hstate2 as (Hagown2 & Hagperm2 & _).
-    assert (Hagld: Mem.load Mptr m3 ag 0 = Some (Vptr cb Ptrofs.zero))
+    assert (Hagld: Mem.load Mptr m3 pg 0 = Some (Vptr cb Ptrofs.zero))
       by (eapply alloc_step_other;
           [exact Hstep3 | intro Hc; apply Hne2; exact (eq_sym Hc) | exact Hagld2]).
-    assert (Hagperm3: Mem.range_perm m3 ag 0 8 Cur Writable).
+    assert (Hagperm3: Mem.range_perm m3 pg 0 8 Cur Writable).
     { intros i Hi. eapply Mem.perm_unchanged_on;
         [apply (proj2 (proj2 (proj2 (proj2 Hstep3))))
         | cbv beta; left; intro Hc; apply Hne2; exact (eq_sym Hc)
@@ -1345,7 +1345,7 @@ Section AllocBackend.
       by (rewrite Hlenq; exact Hlenx).
     assert (Hlenxv: Datatypes.length xs = Datatypes.length vs)
       by (symmetry; exact (Forall2_length Hvr2)).
-    assert (Hin: arena_at W2 m3 (S.VConstr t c vs) (Vptr cb (Ptrofs.repr (8 * n)))).
+    assert (Hin: pool_at W2 m3 (S.VConstr t c vs) (Vptr cb (Ptrofs.repr (8 * n)))).
     { exists cb, n, xs, (n + Z.of_nat (S (Datatypes.length qs)))%Z.
       split; [reflexivity|]. split; [apply (proj1 Hck2)|]. split; [exact Hne2|].
       split; [exact Hn1|]. split; [apply (proj1 (proj2 Hstep3))|].
@@ -1354,7 +1354,7 @@ Section AllocBackend.
     assert (Hvr3: Forall2 (grel W2 m3) vs xs).
     { eapply Forall2_impl; [|exact Hvr2].
       intros v0 x0 Hr. eapply LowerClightCorrect.wpres_val_rel; [exact Hpres3 | exact Hr]. }
-    destruct (arena_clauses W2 m3 t c vs _ cb n xs
+    destruct (pool_clauses W2 m3 t c vs _ cb n xs
                 (n + Z.of_nat (S (Datatypes.length qs)))%Z
                 eq_refl (proj1 Hck2) Hn1 ltac:(rewrite Hlenvq; lia) Htag3 Hmf3 Hlenxv)
       as (Hhit' & Hmiss').
@@ -1363,7 +1363,7 @@ Section AllocBackend.
       - apply val_casted_ptr_ptr.
       - rewrite Hvb. intros W4 m4 Hw.
         apply (inv_top_alloc W4 m4 t c vs (Vptr cb (Ptrofs.repr (8 * n))) Hvb).
-        exact (arena_at_wlek W2 m3 (S.VConstr t c vs) (Vptr cb (Ptrofs.repr (8 * n)))
+        exact (pool_at_wlek W2 m3 (S.VConstr t c vs) (Vptr cb (Ptrofs.repr (8 * n)))
                  W4 m4 Hin Hw).
       - exact Hvr3.
       - rewrite Hvb. exact Hhit'.
@@ -1378,6 +1378,127 @@ Section AllocBackend.
       apply Hfr1. unfold Plt. lia. }
     exists (Pos.succ (Pos.succ (gen_next ga))). split; [reflexivity|].
     unfold Plt. lia.
+  Qed.
+
+  Lemma eval_args_fresh: forall exs, trail_fresh (eval_args exs).
+  Proof.
+    induction exs as [|e exs IH]; simpl.
+    - apply trail_fresh_ret.
+    - apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros q.
+      apply trail_fresh_bind; [apply IH|]. intros [s qs]. apply trail_fresh_ret.
+  Qed.
+
+  Lemma uci_fresh: forall t c exs, trail_fresh (uci t c exs).
+  Proof.
+    intros t c exs. unfold uci.
+    apply trail_fresh_bind; [apply eval_args_fresh|]. intros [sargs qs].
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros a.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros o.
+    apply trail_fresh_bind; [apply trail_fresh_gensym|]. intros p.
+    apply trail_fresh_ret.
+  Qed.
+
+  Lemma uci_typeof: forall t c exs s re g g',
+      mon_ok (uci t c exs g) (s, re) g' -> typeof re = tvalp.
+  Proof.
+    intros t c exs s re g g' H. unfold uci in H.
+    apply bind_inv in H as ([sargs qs] & ga & _ & H).
+    apply bind_inv in H as (a & gb & _ & H).
+    apply bind_inv in H as (o & gc & _ & H).
+    apply bind_inv in H as (p & gd & _ & H).
+    apply ret_inv in H as [Hres _]. injection Hres as _ Hre. subst re. reflexivity.
+  Qed.
+
+  Lemma pool_state_wle: forall W m W' m',
+      pool_state W m ->
+      LowerClightCorrect.wle backend W m W' m' ->
+      pool_state W' m'.
+  Proof.
+    intros W m W' m'
+      (Hag & Hperm & cb & Hload & Hne & Hcb & Hcperm & n & Hbump & Hn)
+      (Hwext & Hun).
+    pool_bounds.
+    assert (Pag: W pg <> None) by (rewrite Hag; discriminate).
+    assert (Pcb: W cb <> None) by (rewrite Hcb; discriminate).
+    split; [exact (Hwext _ _ Hag)|].
+    split.
+    { intros ofs Hofs. eapply Mem.perm_unchanged_on;
+        [exact Hun | exact Pag | apply Hperm; lia]. }
+    exists cb.
+    split.
+    { eapply Mem.load_unchanged_on;
+        [exact Hun | intros i Hi; exact Pag | exact Hload]. }
+    split; [exact Hne|].
+    split; [exact (Hwext _ _ Hcb)|].
+    split.
+    { intros ofs Hofs. eapply Mem.perm_unchanged_on;
+        [exact Hun | exact Pcb | apply Hcperm; lia]. }
+    exists n. split; [|exact Hn].
+    eapply Mem.load_unchanged_on;
+      [exact Hun | intros i Hi; exact Pcb | exact Hbump].
+  Qed.
+
+  Variable pool_data_id: ident.
+  Variable pdb: block.
+
+  Definition pool_data_gv: globvar type :=
+    {| gvar_info := Tarray tvalp pool_words noattr;
+       gvar_init := Init_int64 (Int64.repr 1) :: Init_space (8 * (pool_words - 1)) :: nil;
+       gvar_readonly := false;
+       gvar_volatile := false |}.
+
+  Definition pool_ptr_gv: globvar type :=
+    {| gvar_info := tvalp;
+       gvar_init := Init_addrof pool_data_id Ptrofs.zero :: nil;
+       gvar_readonly := false;
+       gvar_volatile := false |}.
+
+  Definition pool_globals: list (ident * globdef Clight.fundef type) :=
+    (pool_data_id, Gvar pool_data_gv) :: (pool_id, Gvar pool_ptr_gv) :: nil.
+
+  Lemma pool_state_init: forall (prog: Clight.program) m0 (W0: world),
+      ge = Clight.globalenv prog ->
+      Genv.init_mem (Ctypes.program_of_program prog) = Some m0 ->
+      Genv.find_var_info (Clight.genv_genv ge) pg = Some pool_ptr_gv ->
+      Genv.find_var_info (Clight.genv_genv ge) pdb = Some pool_data_gv ->
+      Genv.find_symbol (Clight.genv_genv ge) pool_data_id = Some pdb ->
+      pdb <> pg ->
+      W0 pg = Some kalloc ->
+      W0 pdb = Some kalloc ->
+      pool_state W0 m0.
+  Proof.
+    intros prog m0 W0 Hge Hinit Hvp Hvd Hsymd Hne Hown Hownd.
+    pool_bounds.
+    assert (Hszp: init_data_list_size (gvar_init pool_ptr_gv) = 8%Z).
+    { simpl. rewrite Hptr64. reflexivity. }
+    assert (Hszd: init_data_list_size (gvar_init pool_data_gv)
+                  = (8 + (Z.max (8 * (pool_words - 1)) 0 + 0))%Z) by reflexivity.
+    rewrite Z.max_l in Hszd by lia.
+    replace (8 + (8 * (pool_words - 1) + 0))%Z with (8 * pool_words)%Z in Hszd by lia.
+    assert (Hcp: Genv.find_var_info (Genv.globalenv prog) pg = Some pool_ptr_gv)
+      by (rewrite Hge in Hvp; exact Hvp).
+    assert (Hcd: Genv.find_var_info (Genv.globalenv prog) pdb = Some pool_data_gv)
+      by (rewrite Hge in Hvd; exact Hvd).
+    exploit Genv.init_mem_characterization;
+      [exact Hcp | exact Hinit | intros (Hpermp & _ & Hldp & _)].
+    exploit Genv.init_mem_characterization;
+      [exact Hcd | exact Hinit | intros (Hpermd & _ & Hldd & _)].
+    rewrite Hszp in Hpermp. rewrite Hszd in Hpermd.
+    simpl in Hpermp, Hpermd.
+    destruct (Hldp eq_refl) as ((b' & Hsym' & Hload') & _).
+    destruct (Hldd eq_refl) as (Hbump & _).
+    assert (Hsymd': Genv.find_symbol (Genv.globalenv prog) pool_data_id = Some pdb)
+      by (rewrite Hge in Hsymd; exact Hsymd).
+    assert (Hb': b' = pdb) by congruence.
+    subst b'.
+    split; [exact Hown|].
+    split; [exact Hpermp|].
+    exists pdb.
+    split; [exact Hload'|].
+    split; [exact Hne|].
+    split; [exact Hownd|].
+    split; [exact Hpermd|].
+    exists 1%Z. split; [exact Hbump | lia].
   Qed.
 
 End AllocBackend.

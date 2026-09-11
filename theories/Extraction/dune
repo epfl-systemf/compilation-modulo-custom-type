@@ -1,6 +1,7 @@
 (rocq.extraction
  (prelude Extract)
  (extracted_files
+  PoolDemo.ml PoolDemo.mli
   AST.ml AST.mli Archi.ml Archi.mli Ascii.ml Ascii.mli
   BinInt.ml BinInt.mli BinNat.ml BinNat.mli BinNums.ml BinNums.mli
   BinPos.ml BinPos.mli Binary.ml Binary.mli Bits.ml Bits.mli

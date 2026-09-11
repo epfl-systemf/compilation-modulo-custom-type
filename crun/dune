@@ -1,5 +1,6 @@
 (rule
- (targets sort.c sort-char.c sort-char-array.c)
+ (targets sort.c sort-char.c sort-char-array.c pool.c)
+ (mode promote)
  (action (run %{dep:../driver/compile.exe})))
 
 (rule
@@ -25,3 +26,57 @@
    (system "./sort.out; echo \"[sort] ran, exit=$?\"")
    (system "./sort-char.out; echo \"[sort-char] ran, exit=$?\"")
    (system "./sort-char-array.out; echo \"[sort-char-array] ran, exit=$?\""))))
+
+(rule
+ (targets pool.o)
+ (deps pool.c)
+ (action (run cc -std=c11 -ffreestanding -w -Wno-int-conversion -Wno-error=int-conversion -Dmain=pool_main -c pool.c -o pool.o)))
+
+(rule
+ (targets pool.out)
+ (deps pool.o pool_run.c)
+ (action (run cc -std=c11 -w %{dep:pool_run.c} pool.o -o pool.out)))
+
+(rule
+ (alias runpool)
+ (deps pool.out)
+ (action (system "./pool.out; echo \"[pool] exit=$?\"")))
+
+(rule
+ (targets sort.o)
+ (deps sort.c)
+ (action (run cc -std=c11 -ffreestanding -w -Wno-int-conversion -Wno-error=int-conversion -Dmain=sort_main -c sort.c -o sort.o)))
+
+(rule
+ (targets sort-run.out)
+ (deps sort.o sort_run.c)
+ (action (run cc -std=c11 -w %{dep:sort_run.c} sort.o -o sort-run.out)))
+
+(rule
+ (targets sort-char.o)
+ (deps sort-char.c)
+ (action (run cc -std=c11 -ffreestanding -w -Wno-int-conversion -Wno-error=int-conversion -Dmain=sort_main -c sort-char.c -o sort-char.o)))
+
+(rule
+ (targets sort-char-run.out)
+ (deps sort-char.o sort_char_run.c)
+ (action (run cc -std=c11 -w %{dep:sort_char_run.c} sort-char.o -o sort-char-run.out)))
+
+(rule
+ (targets sort-char-array.o)
+ (deps sort-char-array.c)
+ (action (run cc -std=c11 -ffreestanding -w -Wno-int-conversion -Wno-error=int-conversion -Dmain=sort_main -c sort-char-array.c -o sort-char-array.o)))
+
+(rule
+ (targets sort-char-array-run.out)
+ (deps sort-char-array.o sort_char_array_run.c)
+ (action (run cc -std=c11 -w %{dep:sort_char_array_run.c} sort-char-array.o -o sort-char-array-run.out)))
+
+(rule
+ (alias runsort)
+ (deps sort-run.out sort-char-run.out sort-char-array-run.out)
+ (action
+  (progn
+   (system "printf '[default]     '; ./sort-run.out")
+   (system "printf '[char]        '; ./sort-char-run.out")
+   (system "printf '[char-array]  '; ./sort-char-array-run.out"))))

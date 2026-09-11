@@ -13,6 +13,7 @@ let progs =
   [ ("sort.c", SortCompile.Default.name_table, SortCompile.Default.cprog)
   ; ("sort-char.c", SortCompile.Char.name_table, SortCompile.Char.cprog)
   ; ("sort-char-array.c", SortCompile.CharArray.name_table, SortCompile.CharArray.cprog)
+  ; ("pool.c", PoolDemo.Pool.name_table, PoolDemo.Pool.cprog)
   ;
   ]
 

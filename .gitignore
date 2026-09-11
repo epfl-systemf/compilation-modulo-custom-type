@@ -17,10 +17,10 @@ _build/
 _RocqProject
 _CoqProject
 
-# Generated files
-/sort.c
-/sort-char.c
-/sort-char-array.c
+/crun/sort.c
+/crun/sort-char.c
+/crun/sort-char-array.c
+/crun/pool.c
 *.out
 
 # OCaml / editor tooling

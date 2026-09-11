@@ -726,6 +726,17 @@ Module CharPrint.
 
   Definition ge: genv := Clight.globalenv cprog.
 
+  Definition name_table: list (ident * string) :=
+    Eval vm_compute in
+      ((_malloc, "malloc")
+       :: (_printf, "printf")
+       :: (___stringlit_1, "fmt")
+       :: fold_right
+            (fun fd acc =>
+               let '(f, _, _, _) := fd in
+               match fenv f with Some (i, _) => (i, f) :: acc | None => acc end)
+            [] Phi').
+
   Lemma Hptr64: Archi.ptr64 = true.
   Proof. reflexivity. Qed.
 

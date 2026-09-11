@@ -1,4 +1,5 @@
 From Demo Require Import SortCompile.
+From Demo Require Import PoolDemo.
 From compcert Require Import Clight Csyntax Values.
 From compcert Require Import Integers Floats AST.
 From Stdlib Require Import BinNums BinPos BinInt BinNat.
@@ -27,6 +28,8 @@ Separate Extraction
   SortCompile.Char.name_table
   SortCompile.CharArray.cprog
   SortCompile.CharArray.name_table
+  Pool.cprog
+  Pool.name_table
   Csyntax.function
   Values.val
   Clight.type_of_function
