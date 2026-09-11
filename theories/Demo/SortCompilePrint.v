@@ -12,18 +12,9 @@ From Demo Require SortCompile.
 Module S := Calculus.
 Module SP := SortProgram.
 
-(* A silent (event-free) model of printf: returns 0, leaves memory unchanged,
-   emits NO observable event.  This is what lets a printing function fit the
-   compiler's silent (E0) custom-function obligation. *)
 Axiom printf_silent: forall (g: genv) vfmt n m,
   external_call (EF_external "printf" PrintVerif.printf_sig) g [vfmt; Vlong n] m
     E0 (Vint Int.zero) m.
-
-(* ------------------------------------------------------------------ *)
-(* Faithful source spec: print_char is the typed identity on Char,     *)
-(* routed through a List/Char-typed helper so that the obligation's     *)
-(* `S.eval body v` premise carries the well-typedness precondition.     *)
-(* ------------------------------------------------------------------ *)
 
 Definition f_print_char: S.fundef :=
   ("print_char", [("c", Some "Char")],
@@ -84,9 +75,6 @@ Section PrintRel.
              (LowerClightCorrect.val_rel_open SP.reg fenv ge uei_top (LowerClightDefault.uai Phi') backend vbackend inv_top W m _ _ _ x H)).
   Qed.
 
-(* print_char as a custom function: its C body is print_char_fn (the verified
-   printf wrapper) but with the framework-assigned parameter ident 100, so that
-   build_program reproduces it exactly from print_char_gen. *)
 Definition print_char_call (print_char_param: ident): statement :=
   Scall None
     (Evar _printf (Tfunction (tptr tschar :: tulong :: nil) tint cc_default))
@@ -109,7 +97,6 @@ Definition print_char_gen: custom_impl := fun rho =>
   | None => fail (msg "print_char_gen: unbound c")
   end.
 
-(* print_char's C body runs with an empty trace and returns its argument. *)
 Lemma print_char_silent_run': forall (pcp: ident) (g: genv) bpf bstr m n,
   Genv.find_symbol g _printf = Some bpf ->
   Genv.find_funct_ptr g bpf =
@@ -150,11 +137,6 @@ Proof.
   - reflexivity.
 Qed.
 
-(* ------------------------------------------------------------------ *)
-(* print's discharge: print_go's evaluation forces a well-formed char  *)
-(* list (the loop's precondition), then the C loop runs silently.       *)
-(* ------------------------------------------------------------------ *)
-
 Definition print_go_body : S.exp :=
   S.Elim "List" (S.Var "y")
     [ S.MkBranch "Nil" [] (S.Constr "List" "Nil" []);
@@ -177,8 +159,6 @@ Inductive wcl: S.value -> Prop :=
 | wcl_cons: forall h t,
     S.value_has_type h "Char" -> wcl t -> wcl (S.VConstr "List" "Cons" [h; t]).
 
-(* calling print_char [Var x] in env [x↦vh] forces vh : Char (via the
-   call's arg_type_check against print_char's "Char" parameter). *)
 Lemma call_print_char_forces: forall x vh v σ,
   S.lookup σ x = Some vh ->
   S.eval SP.reg (fun _ _ _ => True) (fun _ _ => True) Phi' σ (S.Call "print_char" [S.Var x]) v ->

@@ -13,7 +13,7 @@
   SpecFloat.ml SpecFloat.mli Specif.ml Specif.mli String0.ml String0.mli
   Values.ml Values.mli ZArith_dec.ml ZArith_dec.mli Zbits.ml Zbits.mli
   Zpower.ml Zpower.mli)
- (theories Stdlib Flocq MenhirLib compcert stdpp Source Compiler Demo))
+ (theories Stdlib Flocq MenhirLib compcert Source Compiler Demo))
 
 (library
  (name extracted)
