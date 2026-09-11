@@ -8,6 +8,8 @@ static const char *bool_name(unsigned long long t) {
   return t == 0 ? "False" : t == 1 ? "True" : "?";
 }
 
+/* pool_main() builds Cons(not True, Nil). We then inspect it structurally,
+ * and we also look at where the elements live in memory.  */
 int main(void) {
   void **v = (void **)pool_main();
   unsigned long long tag = (unsigned long long)v[0];

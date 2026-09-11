@@ -1,8 +1,7 @@
 #include <stdio.h>
 void *sort_main(void);
 
-/* Char backend: List is still boxed [tag, head, tail], but a Char is
-   unboxed - the slot holds the packed byte directly. */
+/* Char backend */
 int main(void) {
   void **l = (void **)sort_main();
   printf("sorted:");
