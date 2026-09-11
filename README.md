@@ -6,16 +6,16 @@ It is a fork of the verified MetaRocq → Malfunction verified extraction work.
 
 To use this development, we suggest creating a new OPAM switch and installing the dependencies.
 
-    opam switch create coq-malfunction ocaml-base-compiler.4.14.4
-    opam switch coq-malfunction
-    eval $(opam env)
-    opam repo add rocq-released https://rocq-prover.org/opam/released
-    opam install rocq-core.9.1.1 rocq-equations rocq-metarocq-erasure rocq-ceres-bytestring
-    opam pin add malfunction https://github.com/stedolan/malfunction.git#master
+    opam switch create coq-malfunction --packages="ocaml-variants.4.14.1+options,ocaml-option-flambda"
+    eval $(opam env --switch=coq-malfunction)
+    opam repo add coq-released https://coq.inria.fr/opam/released
+    opam pin -n -y "https://github.com/MetaRocq/metarocq.git#v1.3.2-8.19"
+    opam pin -n -y "https://github.com/stedolan/malfunction.git#master"
+    opam install . --deps-only
 
 The Rocq development is built with
 
-    make -f Makefile.rocq
+    make
 
 The full artifact, including the extraction plugin, is built with
 
@@ -72,8 +72,4 @@ We have three hash-consing backend, for three different types.
 
 ### Demo
 
-[HashconsDemo.v](theories/HashconsDemo.v) prints what each hash-consing backend emits.
-
-- `Pair (Done, Done)`: [hashcons_demo_shares](theories/HashconsDemo.v#137)
-- `B b`: [hashcons_bool_demo_shares](theories/HashconsDemo.v#210)
-- `P (B b, P (B b, B b))`: [hashcons_tree_shares](theories/HashconsDemo.v#352)
+[HashconsDemo.v](theories/HashconsDemo.v) contains a demo of the first hash-consing backend: [c_correct](theories/HashconsDemo.v#174) proves that a simple example is correctly compiled. 
