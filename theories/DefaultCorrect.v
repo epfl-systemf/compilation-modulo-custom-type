@@ -46,12 +46,6 @@ Fixpoint compile_value `{Heap} (Σ : EAst.global_declarations) (s : EWcbvEvalNam
   | vLazy t l => fail "lazy not supported"
   end.
 
-(* [add_self_lookup] and the legacy [compile_correct] used to live here.
-   Both are gone: nothing referenced them any more -- [PipelineCorrect.v] and
-   [Firstorder.v] go through [compile_correct_wf] below -- and [compile_correct]
-   was the sole user of [unsupported_lazy] and [unsupported_force], which are
-   therefore gone too. *)
-
 Axiom unsupported_strings : forall `{Heap} Σ Σ' Γ Γ_ h a p',
   EWcbvEval.eval_primitive (EWcbvEvalNamed.eval Σ Γ) (Primitive.primString; EPrimitive.primStringModel a) p' ->
   eval Σ' Γ_ h (compile Σ uci uei upi (EAst.tPrim (Primitive.primString; EPrimitive.primStringModel a))) h (to_primitive p').
@@ -322,18 +316,9 @@ Local Open Scope bs.
 
 Arguments SemanticsSpec.eval {_ _}.
 
-(* The default representation only ever allocates, so there is a single backend
-   and the world carries no information. *)
 Definition dbackend : Type := unit.
 Definition dvbackend : EWcbvEvalNamed.value -> dbackend := fun _ => tt.
 
-(* First-order values: no closure anywhere inside.  The default backend's
-   exact-value claim is conditional on this now.  It has to be: [vr_clos] is
-   observational, so a closure's target representation is no longer pinned --
-   and it cannot be, because a closure built under the scrutinee binder carries
-   [add discr_ident xd G] where one built outside carries [G].  The two behave
-   identically on every name the body can mention, but they are different maps,
-   and [compile_value] can only name one of them. *)
 Inductive no_clos_deep : EWcbvEvalNamed.value -> Prop :=
 | ncd_construct i m args :
     Forall no_clos_deep args -> no_clos_deep (vConstruct i m args)
@@ -343,12 +328,8 @@ Definition dinv `{Heap} (Sigma : EAst.global_declarations)
   : world dbackend -> heap -> EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop :=
   fun _ _ v x => no_clos_deep v -> x = compile_value Sigma v.
 
-(* The default backend allocates nothing and mutates nothing, so its global
-   invariant is trivial.  A backend like hash-consing puts its table
-   well-formedness here. *)
 Definition dwf_world `{Heap} : world dbackend -> heap -> Prop := fun _ _ => True.
 
-(* The default backend demands nothing of the global environment. *)
 Definition dglobals_ok `{Heap} :
   list (Malfunction.Ident.t * SemanticsSpec.value) -> Prop := fun _ => True.
 
@@ -648,14 +629,6 @@ Proof.
   exists h'. now rewrite <- (val_rel_compile_value Sigma t Hwt Hnc W' h' v Hrel).
 Qed.
 
-(* ------------------------------------------------------------------ *)
-(* The framework route, packaged with the old [compile_correct]'s      *)
-(* interface.  [compile_correct_wf] is a drop-in replacement for       *)
-(* [compile_correct] that takes three extra well-formedness            *)
-(* hypotheses and in exchange depends on neither [unsupported_lazy]    *)
-(* nor [unsupported_force].                                            *)
-(* ------------------------------------------------------------------ *)
-
 Lemma default_env_rel `{Heap} Sigma Gamma Gamma' W h :
   extr_bounds Sigma ->
   wf_env_val Sigma Gamma ->
@@ -713,13 +686,6 @@ Proof.
                  unsupported_arrays Sigma globals Gamma locals h a p' Hp).
 Qed.
 
-(* The first hypothesis is spelled out rather than written [extr_bounds Sigma]
-   (to which it is definitionally equal) so that this lemma is a literal drop-in
-   for [compile_correct]: [intros] on the first goal behaves identically. *)
-(* The relational form: no [no_clos_deep] premise, so it says something for
-   every program, closures included.  [compile_correct_wf] is this plus the
-   reveal at first-order values; [compile_correct_wf_isFunction] is this plus
-   the shape conjunct of [vr_clos]. *)
 Lemma compile_correct_wf_rel `{Heap} Sigma Sigma' s t Gamma Gamma' :
   (forall i mb ob, EGlobalEnv.lookup_inductive Sigma i = Some (mb, ob) ->
      #|ob.(EAst.ind_ctors)| < Z.to_nat Malfunction.Int63.wB /\
@@ -751,10 +717,6 @@ Qed.
 Definition is_clos (v : EWcbvEvalNamed.value) : Prop :=
   match v with vClos _ _ _ | vRecClos _ _ _ => True | _ => False end.
 
-(* [compile_function] in [Firstorder.v] needs the result to be recognisable as
-   a function, not to be a particular one.  That is exactly the shape constraint
-   [vr_clos] carries, so it survives the move to an observational closure
-   relation while [compile_value] does not. *)
 Lemma compile_correct_wf_isFunction `{Heap} Sigma Sigma' s t Gamma Gamma' :
   (forall i mb ob, EGlobalEnv.lookup_inductive Sigma i = Some (mb, ob) ->
      #|ob.(EAst.ind_ctors)| < Z.to_nat Malfunction.Int63.wB /\
