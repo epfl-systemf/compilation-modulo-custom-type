@@ -1140,6 +1140,7 @@ Section Correctness.
   Variable backend : Type.
   Variable vbackend : EWcbvEvalNamed.value -> backend.
   Variable inv : world backend -> heap -> EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
 
   Definition elim_hit (i : Kernames.inductive) (num_args : list nat) (m n : nat)
       (h : heap) (x : SemanticsSpec.value) (P : list SemanticsSpec.value -> Prop) : Prop :=
@@ -1240,6 +1241,10 @@ Section Correctness.
       SemanticsSpec.isFunction x = true ->
       env_rel (val_rel W h) env G ->
       apply_hit na b G x ->
+      val_rel W h (vClos na b env) x
+  | vr_custom W h na b env x :
+      SemanticsSpec.isFunction x = true ->
+      custom_rel (vClos na b env) x ->
       val_rel W h (vClos na b env) x
   | vr_recclos W h mfix idx env G x :
       SemanticsSpec.isFunction x = true ->
@@ -1446,6 +1451,21 @@ Section Correctness.
 
   Variable globals_ok : list (Malfunction.Ident.t * SemanticsSpec.value) -> Prop.
 
+  Hypothesis custom_apply :
+    forall globals locals e1 e2 h0 h1 h2 W2 na b env x v2 x2 res,
+      globals_ok globals ->
+      custom_rel (vClos na b env) x ->
+      ~ (exists t', e1 = Malfunction.Mapply (t', [])) ->
+      SemanticsSpec.eval globals locals h0 e1 h1 x ->
+      SemanticsSpec.eval globals locals h1 e2 h2 x2 ->
+      wf_world W2 h2 ->
+      val_rel W2 h2 v2 x2 ->
+      wf_value Sigma v2 ->
+      EWcbvEvalNamed.eval Sigma (add na v2 env) b res ->
+      exists W3 h3 y,
+        SemanticsSpec.eval globals locals h0 (Mapply_u e1 e2) h3 y /\
+        wpres W2 h2 W3 h3 /\ wf_world W3 h3 /\ val_rel W3 h3 res y.
+
   Hypothesis uci_correct :
     forall globals locals i num_args m args es W h Wn hn xs cn,
       globals_ok globals ->
@@ -1472,7 +1492,8 @@ Section Correctness.
   Lemma val_rel_clos_inv W h na b env x :
     val_rel W h (vClos na b env) x ->
     SemanticsSpec.isFunction x = true /\
-    exists G, env_rel (val_rel W h) env G /\ apply_hit na b G x.
+    ((exists G, env_rel (val_rel W h) env G /\ apply_hit na b G x)
+     \/ custom_rel (vClos na b env) x).
   Proof. intros Hr; inversion Hr; subst; eauto. Qed.
 
   Lemma val_rel_isFunction W h v x :
@@ -1518,14 +1539,15 @@ Section Correctness.
     intros v. revert v.
     eapply (value_ind_strong (fun v => forall x, val_rel W h v x -> val_rel W' h' v x)).
     - intros na b env IH x Hr.
-      apply val_rel_clos_inv in Hr as (Hfun & G & Hs & Hhit).
+      apply val_rel_clos_inv in Hr as (Hfun & [ (G & Hs & Hhit) | Hcu ]);
+        [ | eapply vr_custom; eassumption ].
       econstructor; [ exact Hfun | | exact Hhit ].
       split; [ | exact (proj2 Hs) ].
       intros y w Hlk. pose proof Hlk as Hlk'.
       apply lookup_In_snd in Hlk' as (q & Hin & <-).
       rewrite Forall_forall in IH. eapply IH; [ exact Hin | now apply (proj1 Hs) ].
     - intros i c args IH x Hr.
-      inversion Hr as [ W0 h0 i0 m0 args0 num_args0 x0 Hlk Hinv0 Hhit0 | | | ]; subst.
+      inversion Hr as [ W0 h0 i0 m0 args0 num_args0 x0 Hlk Hinv0 Hhit0 | | | | ]; subst.
       destruct (backend_dec (vbackend (vConstruct i c args)) k) as [Heq | Hne].
       + rewrite Heq in Hinv0, Hhit0.
         econstructor;
@@ -1861,7 +1883,16 @@ Section Correctness.
                      ltac:(assumption) Hnl ltac:(eapply wellformed_named_depth; eassumption) Hwfe ltac:(eassumption))
            as (va & W2 & h2 & Heva & Hp2 & Hww2 & Hrela).
          pose proof (eval_nolazy _ _ _ _ Hglob Heval1 ltac:(assumption) Hnl) as Hcl. inversion Hcl as [ ? ? ? Hb Hе | | | ]; subst.
-         apply val_rel_clos_inv in Hrelf as (Hfun & G & HGenv & Hhit).
+         apply val_rel_clos_inv in Hrelf as (Hfun & [ (G & HGenv & Hhit) | Hcu ]).
+         2: { destruct (custom_apply Sigma' Gamma_ _ _ h h1 h2 W2 _ _ _ vf a' va res Hgo Hcu
+                          (compile_not_nil_mapply _) Hevf Heva Hww2 Hrela
+                          (eval_wf _ _ _ _ Hwfg Heval2
+                             ltac:(eapply wellformed_named_depth; eassumption) Hwfe)
+                          Heval3)
+                as (W3 & h3 & y & Hevy & Hp3 & Hww3 & Hrely).
+              do 3 eexists. split; [ exact Hevy | ].
+              split; [ eapply wpres_trans; [ eapply wpres_trans; eassumption | eassumption ]
+                     | split; [ exact Hww3 | exact Hrely ] ]. }
          pose proof (wf_clos_inv _ _ _ _
            (eval_wf _ _ _ _ Hwfg Heval1
               ltac:(eapply wellformed_named_depth; eassumption) Hwfe)) as (Hbwf & Henvwf).

@@ -691,6 +691,7 @@ Section hr_vr.
   Variable inner_upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
   Variable inv : world hr_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
 
   Hypothesis Hlk : lookup_constructor_args Sigma mine = Some num_args.
   Hypothesis Hinv_mine : forall W h x v, hr_denotes mine W h x v -> inv W h v x.
@@ -699,7 +700,7 @@ Section hr_vr.
   Local Notation UCI := (hr_uci K mine inner_uci).
   Local Notation UEI := (hr_uei mine inner_uei).
   Local Notation UPI := (hr_upi mine inner_upi).
-  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
+  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
 
   Lemma hr_val_rel (W : world hr_backend) (h : heap)
       (x : SemanticsSpec.value) (v : EWcbvEvalNamed.value) :
@@ -988,6 +989,7 @@ Section hr_correct.
   Variable inner_upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
   Variable inv : world hr_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
 
   Hypothesis Hlk : lookup_constructor_args Sigma mine = Some num_args.
   Hypothesis Hinv_mine :
@@ -997,8 +999,8 @@ Section hr_correct.
   Local Notation UCI := (hr_uci K mine inner_uci).
   Local Notation UEI := (hr_uei mine inner_uei).
   Local Notation UPI := (hr_upi mine inner_upi).
-  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
-  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv).
+  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
+  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
   Local Notation WF :=
     (hr_wf_world HF K hptr mptr nptr (hr_leaf dptr hptr mptr nptr)).
 
@@ -1795,6 +1797,7 @@ Section hr_correct_pair.
   Variable inner_upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
   Variable inv : world hr_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
 
   Hypothesis Hlk : lookup_constructor_args Sigma mine = Some num_args.
   Hypothesis Hinv_mine : forall W h x v, inv W h v x <-> hr_denotes mine W h x v.
@@ -1812,8 +1815,8 @@ Section hr_correct_pair.
   Local Notation UCI := (hr_uci K mine inner_uci).
   Local Notation UEI := (hr_uei mine inner_uei).
   Local Notation UPI := (hr_upi mine inner_upi).
-  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
-  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv).
+  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
+  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
   Local Notation WF :=
     (hr_wf_world HF K hptr mptr nptr (hr_leaf dptr hptr mptr nptr)).
 
@@ -1901,6 +1904,7 @@ Section hr_correct_all.
   Variable inner_upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
   Variable inv : world hr_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
 
   Hypothesis Hlk : lookup_constructor_args Sigma mine = Some num_args.
   Hypothesis Hinv_mine : forall W h x v, inv W h v x <-> hr_denotes mine W h x v.
@@ -1920,8 +1924,8 @@ Section hr_correct_all.
   Local Notation UCI := (hr_uci K mine inner_uci).
   Local Notation UEI := (hr_uei mine inner_uei).
   Local Notation UPI := (hr_upi mine inner_upi).
-  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
-  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv).
+  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
+  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
   Local Notation WF :=
     (hr_wf_world HF K hptr mptr nptr (hr_leaf dptr hptr mptr nptr)).
 

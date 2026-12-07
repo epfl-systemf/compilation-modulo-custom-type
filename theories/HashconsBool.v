@@ -611,6 +611,7 @@ Section hb_vr.
   Variable inner_upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
   Variable inv : world hr_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
 
   Hypothesis Hlk : lookup_constructor_args Sigma mine = Some num_args.
   Hypothesis Hinv_mine : forall W h x v, hb_denotes mine R W h x v -> inv W h v x.
@@ -619,7 +620,7 @@ Section hb_vr.
   Local Notation UCI := (hb_uci K mine inner_uci).
   Local Notation UEI := (hb_uei mine inner_uei).
   Local Notation UPI := (hb_upi mine inner_upi).
-  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
+  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
 
   Hypothesis R_vr : forall vb xb W h, R vb xb -> VR W h vb xb.
 
@@ -1037,12 +1038,13 @@ Section hb_correct.
   Variable inner_upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
   Variable inv : world hr_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
 
   Local Notation UCI := (hb_uci K mine inner_uci).
   Local Notation UEI := (hb_uei mine inner_uei).
   Local Notation UPI := (hb_upi mine inner_upi).
-  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv).
-  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv).
+  Local Notation VR := (val_rel Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
+  Local Notation WP := (wpres Sigma UCI UEI UPI hr_backend hr_vbackend inv custom_rel).
   Local Notation LEAF := (hb_leafinv HF R lfptr lvptr hptr mptr nptr nleaf).
   Local Notation WF := (hr_wf_world HF K hptr mptr nptr LEAF).
 
@@ -1080,7 +1082,7 @@ Section hb_correct.
   Lemma hb_vr W h x v : hb_denotes mine R W h x v -> VR W h v x.
   Proof.
     intros Hd.
-    exact (hb_val_rel K mine R Sigma num_args inner_uci inner_uei inner_upi inv
+    exact (hb_val_rel K mine R Sigma num_args inner_uci inner_uei inner_upi inv custom_rel
              Hlk (fun W0 h0 x0 v0 Hd0 => proj2 (Hinv_mine W0 h0 x0 v0) Hd0)
              (Nat.lt_le_incl _ _ Hml) R_vr W h x v Hd W h (wlek_refl tt W h)).
   Qed.

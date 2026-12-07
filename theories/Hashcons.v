@@ -315,6 +315,8 @@ Section hashcons_layer.
 
   Variable inv : world hc_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
   Hypothesis inv_mine : forall W h m x,
       inv W h (vConstruct mine m []) x <-> hc_rep W h m x.
 
@@ -350,7 +352,7 @@ Qed.
     (Z.of_nat m < Malfunction.Int63.wB)%Z ->
     W ptr = Some tt ->
     deref h ptr [value_Int (Int, Z.of_nat m)] ->
-    val_rel Sigma UCI UEI UPI hc_backend hc_vbackend inv W h
+    val_rel Sigma UCI UEI UPI hc_backend hc_vbackend inv custom_rel W h
       (vConstruct mine m []) (Vec (Array, ptr)).
   Proof.
     intros Hlk Hwb Hown Hd.
@@ -432,14 +434,15 @@ Section hashcons_correct.
   Variable inner_upi : Kernames.inductive -> list Kernames.ident -> nat -> proj_impl.
   Variable inv : world hc_backend -> heap -> EWcbvEvalNamed.value ->
                  SemanticsSpec.value -> Prop.
+  Variable custom_rel : EWcbvEvalNamed.value -> SemanticsSpec.value -> Prop.
   Hypothesis inv_mine : forall W h m x,
       inv W h (vConstruct mine m []) x <-> hc_rep W h m x.
 
   Local Notation UCI := (hc_uci mine inner_uci).
   Local Notation UEI := (hc_uei mine inner_uei).
   Local Notation UPI := (hc_upi mine inner_upi).
-  Local Notation VR := (val_rel Sigma UCI UEI UPI hc_backend hc_vbackend inv).
-  Local Notation WP := (wpres Sigma UCI UEI UPI hc_backend hc_vbackend inv).
+  Local Notation VR := (val_rel Sigma UCI UEI UPI hc_backend hc_vbackend inv custom_rel).
+  Local Notation WP := (wpres Sigma UCI UEI UPI hc_backend hc_vbackend inv custom_rel).
   Local Notation WF := (hc_wf_world fptr vptr nctors HF).
 
   Lemma hc_uci_correct_mine

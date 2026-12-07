@@ -86,9 +86,9 @@ Section Correct.
   Variable fptr vptr : pointer.
   Local Notation INV := hc_inv.
   Local Notation VR :=
-    (val_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV).
+    (val_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV (fun _ _ => False)).
   Local Notation WP :=
-    (wpres c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV).
+    (wpres c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV (fun _ _ => False)).
   Local Notation WF := (hc_wf_world fptr vptr 3 HF).
   Local Notation GO := (hc_globals_ok fptr vptr).
 
@@ -133,7 +133,7 @@ Section Correct.
       (Gamma' : Malfunction.Ident.Map.t)
       (W : world hc_backend) (h : heap) :
     env_rel (VR W h) [] Gamma' ->
-    malfunction_env_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV
+    malfunction_env_rel c_Sigma c_uci c_uei c_upi hc_backend hc_vbackend INV (fun _ _ => False)
       Sigma' W h ->
     GO Sigma' ->
     WF W h ->
@@ -145,7 +145,8 @@ Section Correct.
   Proof.
     intros HG HS Hgo Hww.
     unfold c_term.
-    eapply forward_sim; try eassumption.
+    eapply forward_sim; try eassumption;
+      try solve [ intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hcu; destruct Hcu ].
     -
       eapply hc_uci_correct; try eassumption.
       + intros W0 h0 m x. split; trivial.

@@ -29,6 +29,11 @@ theories/Hashcons.v
 theories/HashconsRec.v
 theories/HashconsBool.v
 theories/HashconsDemo.v
+theories/HashconsLam.v
+theories/HashconsLamDemo.v
+theories/CharBackend.v
+theories/CharLe.v
+theories/CharDemo.v
 theories/PipelineCorrect.v
 
 theories/RealizabilitySemantics.v
