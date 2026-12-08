@@ -1,0 +1,4 @@
+(rocq.theory
+ (name Demo)
+ (theories Stdlib Flocq MenhirLib compcert Source Compiler)
+ (generate_project_file))

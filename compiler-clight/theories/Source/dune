@@ -1,0 +1,6 @@
+(include_subdirs qualified)
+
+(rocq.theory
+ (name Source)
+ (theories Stdlib)
+ (generate_project_file))

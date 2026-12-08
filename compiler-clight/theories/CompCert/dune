@@ -1,0 +1,5 @@
+(library
+ (name printers)
+ (wrapped false)
+ (libraries extracted str)
+ (flags (:standard -w -a)))
